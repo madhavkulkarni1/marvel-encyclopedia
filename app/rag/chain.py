@@ -124,6 +124,7 @@ class MarvelRAGService:
             base_url=settings.ollama_base_url,
             temperature=settings.ollama_temperature,
             num_ctx=settings.ollama_num_ctx,
+            reasoning=settings.ollama_reasoning,
         )
 
     async def answer_query(self, req: QueryRequest) -> QueryResponse:

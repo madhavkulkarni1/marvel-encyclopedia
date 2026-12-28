@@ -1,0 +1,145 @@
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Any
+
+from qdrant_client import QdrantClient, models
+
+from app.common.config import Settings
+from app.common.models import NormalizedDocEvent, QueryFilters
+from app.common.telemetry import RAG_RETRIEVAL_DURATION
+
+
+@dataclass
+class RetrievalHit:
+    doc_id: str
+    text: str
+    metadata: dict[str, Any]
+    score: float
+    backend: str
+
+
+class QdrantStore:
+    """Qdrant vector store wrapper with payload indexes and metadata pre-filtering."""
+
+    def __init__(self, settings: Settings, client: QdrantClient | None = None) -> None:
+        self.settings = settings
+        self.client = client or QdrantClient(url=settings.qdrant_url)
+        self.collection = settings.qdrant_collection
+
+    def ping(self) -> bool:
+        try:
+            self.client.get_collections()
+            return True
+        except Exception:
+            return False
+
+    def ensure_collection(self) -> None:
+        if not self.client.collection_exists(self.collection):
+            self.client.create_collection(
+                collection_name=self.collection,
+                vectors_config=models.VectorParams(
+                    size=self.settings.qdrant_vector_size,
+                    distance=models.Distance.COSINE,
+                ),
+            )
+        indexes = [
+            ("year", models.PayloadSchemaType.INTEGER),
+            ("universe", models.PayloadSchemaType.KEYWORD),
+            ("mcu_phase", models.PayloadSchemaType.KEYWORD),
+            ("doc_type", models.PayloadSchemaType.KEYWORD),
+            ("is_mcu_canon", models.PayloadSchemaType.BOOL),
+        ]
+        for field_name, field_schema in indexes:
+            self.client.create_payload_index(
+                collection_name=self.collection,
+                field_name=field_name,
+                field_schema=field_schema,
+            )
+
+    def upsert_document(self, event: NormalizedDocEvent, vector: list[float]) -> None:
+        payload = {
+            **event.metadata,
+            "doc_id": event.doc_id,
+            "text": event.text,
+            "dataset_version": event.dataset_version,
+        }
+        self.client.upsert(
+            collection_name=self.collection,
+            points=[
+                models.PointStruct(
+                    id=event.point_uuid,
+                    vector=vector,
+                    payload=payload,
+                )
+            ],
+        )
+
+    @staticmethod
+    def build_filter(filters: QueryFilters | None) -> models.Filter | None:
+        if filters is None:
+            return None
+        conditions: list[models.Condition] = []
+        if filters.year is not None:
+            conditions.append(
+                models.FieldCondition(key="year", match=models.MatchValue(value=filters.year))
+            )
+        if filters.universe is not None:
+            conditions.append(
+                models.FieldCondition(
+                    key="universe", match=models.MatchValue(value=filters.universe)
+                )
+            )
+        if filters.mcu_phase is not None:
+            conditions.append(
+                models.FieldCondition(
+                    key="mcu_phase", match=models.MatchValue(value=filters.mcu_phase)
+                )
+            )
+        if filters.is_mcu_canon is not None:
+            conditions.append(
+                models.FieldCondition(
+                    key="is_mcu_canon", match=models.MatchValue(value=filters.is_mcu_canon)
+                )
+            )
+        if filters.doc_type is not None:
+            conditions.append(
+                models.FieldCondition(
+                    key="doc_type", match=models.MatchValue(value=filters.doc_type)
+                )
+            )
+        return models.Filter(must=conditions) if conditions else None
+
+    def search(
+        self,
+        vector: list[float],
+        filters: QueryFilters | None = None,
+        top_k: int = 15,
+    ) -> list[RetrievalHit]:
+        t0 = time.perf_counter()
+        try:
+            res = self.client.query_points(
+                collection_name=self.collection,
+                query=vector,
+                query_filter=self.build_filter(filters),
+                limit=top_k,
+                with_payload=True,
+            )
+            hits: list[RetrievalHit] = []
+            for point in res.points:
+                payload = dict(point.payload or {})
+                doc_id = str(payload.get("doc_id") or point.id)
+                text = str(payload.pop("text", ""))
+                hits.append(
+                    RetrievalHit(
+                        doc_id=doc_id,
+                        text=text,
+                        metadata=payload,
+                        score=float(point.score),
+                        backend="qdrant",
+                    )
+                )
+            return hits
+        finally:
+            RAG_RETRIEVAL_DURATION.labels(backend="qdrant").observe(time.perf_counter() - t0)

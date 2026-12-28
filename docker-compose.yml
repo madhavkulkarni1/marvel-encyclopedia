@@ -100,7 +100,7 @@ services:
       - "16686:16686"
 
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.114.0
+    image: otel/opentelemetry-collector:0.114.0
     command: ["--config=/etc/otelcol-contrib/config.yaml"]
     volumes:
       - ./infra/observability/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
@@ -134,7 +134,7 @@ services:
       - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafana_data:/var/lib/grafana
     ports:
-      - "3000:3000"
+      - "3001:3000"
     depends_on:
       - prometheus
       - jaeger
@@ -187,7 +187,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "8000:8000"
+      - "8001:8000"
     volumes:
       - ./marvel_cast.csv:/workspace/marvel_cast.csv:ro
       - ./marvel_master.csv:/workspace/marvel_master.csv:ro

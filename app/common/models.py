@@ -55,6 +55,18 @@ class NormalizedDocEvent(BaseModel):
     dataset_version: str
 
 
+class DatasetStartEvent(BaseModel):
+    event_type: Literal["dataset_start"] = "dataset_start"
+    dataset_version: str
+    doc_count: int = Field(ge=0)
+
+
+class DatasetCompleteEvent(BaseModel):
+    event_type: Literal["dataset_complete"] = "dataset_complete"
+    dataset_version: str
+    doc_count: int = Field(ge=0)
+
+
 class IndexedDocEvent(BaseModel):
     doc_id: str
     dataset_version: str

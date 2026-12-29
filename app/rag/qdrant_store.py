@@ -50,6 +50,7 @@ class QdrantStore:
             ("mcu_phase", models.PayloadSchemaType.KEYWORD),
             ("doc_type", models.PayloadSchemaType.KEYWORD),
             ("is_mcu_canon", models.PayloadSchemaType.BOOL),
+            ("dataset_version", models.PayloadSchemaType.KEYWORD),
         ]
         for field_name, field_schema in indexes:
             self.client.create_payload_index(
@@ -77,36 +78,44 @@ class QdrantStore:
         )
 
     @staticmethod
-    def build_filter(filters: QueryFilters | None) -> models.Filter | None:
-        if filters is None:
-            return None
+    def build_filter(
+        filters: QueryFilters | None, dataset_version: str | None = None
+    ) -> models.Filter | None:
         conditions: list[models.Condition] = []
-        if filters.year is not None:
-            conditions.append(
-                models.FieldCondition(key="year", match=models.MatchValue(value=filters.year))
-            )
-        if filters.universe is not None:
-            conditions.append(
-                models.FieldCondition(
-                    key="universe", match=models.MatchValue(value=filters.universe)
+        if filters is not None:
+            if filters.year is not None:
+                conditions.append(
+                    models.FieldCondition(key="year", match=models.MatchValue(value=filters.year))
                 )
-            )
-        if filters.mcu_phase is not None:
-            conditions.append(
-                models.FieldCondition(
-                    key="mcu_phase", match=models.MatchValue(value=filters.mcu_phase)
+            if filters.universe is not None:
+                conditions.append(
+                    models.FieldCondition(
+                        key="universe", match=models.MatchValue(value=filters.universe)
+                    )
                 )
-            )
-        if filters.is_mcu_canon is not None:
-            conditions.append(
-                models.FieldCondition(
-                    key="is_mcu_canon", match=models.MatchValue(value=filters.is_mcu_canon)
+            if filters.mcu_phase is not None:
+                conditions.append(
+                    models.FieldCondition(
+                        key="mcu_phase", match=models.MatchValue(value=filters.mcu_phase)
+                    )
                 )
-            )
-        if filters.doc_type is not None:
+            if filters.is_mcu_canon is not None:
+                conditions.append(
+                    models.FieldCondition(
+                        key="is_mcu_canon", match=models.MatchValue(value=filters.is_mcu_canon)
+                    )
+                )
+            if filters.doc_type is not None:
+                conditions.append(
+                    models.FieldCondition(
+                        key="doc_type", match=models.MatchValue(value=filters.doc_type)
+                    )
+                )
+        if dataset_version is not None:
             conditions.append(
                 models.FieldCondition(
-                    key="doc_type", match=models.MatchValue(value=filters.doc_type)
+                    key="dataset_version",
+                    match=models.MatchValue(value=dataset_version),
                 )
             )
         return models.Filter(must=conditions) if conditions else None
@@ -116,13 +125,14 @@ class QdrantStore:
         vector: list[float],
         filters: QueryFilters | None = None,
         top_k: int = 15,
+        dataset_version: str | None = None,
     ) -> list[RetrievalHit]:
         t0 = time.perf_counter()
         try:
             res = self.client.query_points(
                 collection_name=self.collection,
                 query=vector,
-                query_filter=self.build_filter(filters),
+                query_filter=self.build_filter(filters, dataset_version),
                 limit=top_k,
                 with_payload=True,
             )

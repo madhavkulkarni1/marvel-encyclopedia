@@ -49,10 +49,22 @@ class RedisCache:
             return "v-init"
 
     async def set_dataset_version(self, version: str) -> None:
-        try:
-            await self.client.set(_DATASET_VERSION_KEY, version)
-        except Exception as exc:
-            logger.warning("Redis set_dataset_version failed: %s", exc)
+        # Activation is a correctness boundary: Redis failures must propagate.
+        await self.client.set(_DATASET_VERSION_KEY, version)
+
+    async def begin_dataset_ingestion(self, version: str) -> None:
+        await self.client.delete(f"ingest:{version}:indexed", f"ingest:{version}:failed")
+
+    async def record_dataset_document(self, version: str, doc_id: str) -> None:
+        await self.client.sadd(f"ingest:{version}:indexed", doc_id)
+
+    async def mark_dataset_failed(self, version: str) -> None:
+        await self.client.set(f"ingest:{version}:failed", "1")
+
+    async def get_dataset_progress(self, version: str) -> tuple[int, bool]:
+        indexed = int(await self.client.scard(f"ingest:{version}:indexed"))
+        failed = bool(await self.client.exists(f"ingest:{version}:failed"))
+        return indexed, failed
 
     async def get_embedding(self, query: str) -> list[float] | None:
         key = f"emb:nomic:{_hash_text(normalize_query_text(query))}"

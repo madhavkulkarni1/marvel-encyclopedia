@@ -79,7 +79,11 @@ INDEX_DEFINITION: dict[str, Any] = {
 }
 
 
-def build_typo_tolerant_query(query: str, filters: QueryFilters | None = None) -> dict[str, Any]:
+def build_typo_tolerant_query(
+    query: str,
+    filters: QueryFilters | None = None,
+    dataset_version: str | None = None,
+) -> dict[str, Any]:
     """Construct OpenSearch fuzzy + edge-ngram query with optional metadata filters."""
     filter_clauses: list[dict[str, Any]] = []
     if filters:
@@ -93,6 +97,8 @@ def build_typo_tolerant_query(query: str, filters: QueryFilters | None = None) -
             filter_clauses.append({"term": {"is_mcu_canon": filters.is_mcu_canon}})
         if filters.doc_type is not None:
             filter_clauses.append({"term": {"doc_type": filters.doc_type}})
+    if dataset_version is not None:
+        filter_clauses.append({"term": {"dataset_version": dataset_version}})
 
     return {
         "bool": {
@@ -167,10 +173,14 @@ class OpenSearchStore:
         query: str,
         filters: QueryFilters | None = None,
         top_k: int = 15,
+        dataset_version: str | None = None,
     ) -> list[RetrievalHit]:
         t0 = time.perf_counter()
         try:
-            body = {"size": top_k, "query": build_typo_tolerant_query(query, filters)}
+            body = {
+                "size": top_k,
+                "query": build_typo_tolerant_query(query, filters, dataset_version),
+            }
             resp = self.client.search(index=self.index, body=body)
             hits: list[RetrievalHit] = []
             for item in resp.get("hits", {}).get("hits", []):

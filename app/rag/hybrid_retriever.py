@@ -89,6 +89,7 @@ class HybridMarvelRetriever(BaseRetriever):
         final_k = top_k or self.top_k
         per_store_k = self.settings.retrieval_top_k_per_store
         typo_corrected = False
+        active_dataset_version = await self.cache.get_dataset_version()
 
         with tracer.start_as_current_span("rag.embed.ollama") as embed_span:
             embed_span.set_attribute("model", self.settings.ollama_embed_model)
@@ -97,7 +98,11 @@ class HybridMarvelRetriever(BaseRetriever):
         async def _run_qdrant() -> list[RetrievalHit]:
             with tracer.start_as_current_span("rag.retrieve.qdrant") as span:
                 hits = await asyncio.to_thread(
-                    self.qdrant.search, query_vector, effective_filters, per_store_k
+                    self.qdrant.search,
+                    query_vector,
+                    effective_filters,
+                    per_store_k,
+                    active_dataset_version,
                 )
                 span.set_attribute("hit_count", len(hits))
                 span.set_attribute("max_score", hits[0].score if hits else 0.0)
@@ -106,7 +111,11 @@ class HybridMarvelRetriever(BaseRetriever):
         async def _run_opensearch(q_text: str) -> list[RetrievalHit]:
             with tracer.start_as_current_span("rag.retrieve.opensearch") as span:
                 hits = await asyncio.to_thread(
-                    self.opensearch.search, q_text, effective_filters, per_store_k
+                    self.opensearch.search,
+                    q_text,
+                    effective_filters,
+                    per_store_k,
+                    active_dataset_version,
                 )
                 span.set_attribute("hit_count", len(hits))
                 span.set_attribute("max_score", hits[0].score if hits else 0.0)

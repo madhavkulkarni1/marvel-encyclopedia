@@ -8,7 +8,7 @@ import time
 
 import httpx
 
-API_URL = os.getenv("RAG_API_URL", "http://localhost:8000")
+API_URL = os.getenv("RAG_API_URL", "http://localhost:8001")
 QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
 OPENSEARCH_URL = os.getenv("OPENSEARCH_URL", "http://localhost:9200")
 JAEGER_URL = os.getenv("JAEGER_URL", "http://localhost:16686")

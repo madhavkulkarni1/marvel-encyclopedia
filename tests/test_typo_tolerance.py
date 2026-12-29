@@ -27,6 +27,9 @@ def test_build_typo_tolerant_query_includes_fuzzy_ngram_and_filters() -> None:
 
 
 class _StubCache:
+    async def get_dataset_version(self) -> str:
+        return "v-test123"
+
     async def get_embedding(self, query: str) -> list[float] | None:
         return [0.1] * 768
 

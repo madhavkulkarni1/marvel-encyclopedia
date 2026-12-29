@@ -95,7 +95,6 @@ A continuously available public deployment requires a separate hosting and budge
 
 Phase 6 is complete when the local Compose stack is safe by default, reproducible from documented steps, recoverable from tested backups, observable, and validated without cloud credentials or infrastructure.
 
-
 ## Implementation progress
 
 Changes committed on the Phase 6 branch:
@@ -105,28 +104,35 @@ Changes committed on the Phase 6 branch:
 - The Ollama image uses an explicit version tag instead of `latest`.
 - `.env.example` documents local-only configuration.
 - The `kafka-init` one-shot service creates the four application topics idempotently after Kafka becomes healthy. The API and ingestor wait for successful topic initialization.
+- The Kafka service sets `KAFKA_LOG_DIRS=/var/lib/kafka/data`, matching the mounted `kafka_data` named volume. This avoids the Apache Kafka image's default ephemeral `/tmp/kafka-logs` path.
 - The smoke test defaults to the Compose API host port `8001`.
 - The Qdrant Python client is pinned to `1.13.3` to keep it within one minor version of the Compose Qdrant server `1.12.5`, rather than upgrading the existing data-bearing server across several minor versions. See [Qdrant compatibility guidance](https://qdrant.tech/documentation/faq/qdrant-fundamentals/).
-- The local operations runbook documents Kafka topic initialization and the smoke-test command.
+- The local operations runbook documents startup, Kafka topic initialization, persistent Kafka storage, smoke testing, endpoints, backup, and restore.
 
 ### Runtime evidence supplied during local validation
 
 The operator ran the local stack and reported:
 
-- Compose services started; the published ports were bound to loopback. Grafana required a local host-port change from `3001` to `3002` because port `3001` was already occupied on that machine.
-- Kafka consumer group reached offset `276` with lag `0`.
-- Qdrant collection `marvel_catalog_v1` contained `276` points.
-- OpenSearch index `marvel_catalog_v1` contained `276` documents.
-- The end-to-end smoke test passed readiness, ingestion trigger, retrieval of the Lionel Atwill answer, Redis cache-hit behavior, Prometheus metrics, and Jaeger trace checks.
+- Compose configuration validated successfully.
+- The API readiness endpoint returned `ready` with Redis, Qdrant, OpenSearch, and Ollama all reporting healthy.
+- Kafka became healthy and exposed the four application topics: `rag.csv.raw`, `rag.dlq`, `rag.docs.indexed`, and `rag.docs.normalized`.
+- Kafka's active `log.dirs` was verified as `/var/lib/kafka/data`. The persistent volume contained the recovered broker data and retained the original `cluster.id` and `directory.id`.
+- Kafka was force-recreated without deleting its named volume. After recreation it returned healthy, retained the same cluster and directory IDs, and retained all four application topics plus `__consumer_offsets`.
+- A fresh archive, `kafka_data_persistent.tar.gz`, was created from the named Kafka volume (1,961,580 bytes) and passed `tar -tzf` integrity validation. This verifies archive readability, not a restore.
+- The end-to-end smoke test was subsequently reported as **PASSED** after the Kafka persistence correction.
+- Qdrant collection `marvel_catalog_v1` and OpenSearch index `marvel_catalog_v1` each contained 276 documents in the earlier smoke validation.
+- The earlier smoke test verified ingestion, the Lionel Atwill answer, Redis cache-hit behavior, Prometheus metrics, and Jaeger trace presence.
 - The smoke test reported `typo_corrected=false`; successful retrieval of a misspelled query is not proof that the explicit typo-correction path ran.
 
 ### Remaining validation before Phase 6 completion
 
+- Perform an actual restore of the fresh Kafka archive into a separate isolated Kafka test target and verify broker startup, topic metadata, and application-level behavior. Do not overwrite or delete the operator's live volumes.
+- Complete an isolated restore test for the other stateful service backups and verify that the API can answer a known query from restored indexes. Existing isolated extraction checks are not equivalent to service-level restore tests.
 - Rebuild the API and ingestor images with the Qdrant client pin and verify there is no client/server compatibility warning.
-- Recreate containers without deleting named volumes and verify `kafka-init` creates missing topics and safely leaves existing topics/data intact.
-- Smoke-test follow-up (operator-reported): `python -m py_compile .\\scripts\\smoke_test.py` passed, and `python .\\scripts\\smoke_test.py` completed successfully after adding a per-run unique query suffix to avoid stale Redis response-cache entries. The operator confirmed both commands passed. The test covers readiness, ingestion trigger, Qdrant/OpenSearch document counts, the Lionel Atwill answer, first-request cache miss followed by identical-request cache hit, Prometheus metrics, and Jaeger trace presence. The test output was not attached, so this remains operator-reported evidence rather than independently captured CI evidence. `typo_corrected=false` remains unresolved; the explicit typo-correction path is not proven.
-- Smoke test default API URL: operator cleared `RAG_API_URL` before execution, so the successful run used the script's default `http://localhost:8001`.
-- Verify restart persistence and perform an actual backup/restore test in a separate, explicitly selected test target. Do not reset or delete the operator's existing volumes.
+- Verify the smoke test on a clean checkout with its default API URL and capture the full output as reproducible evidence.
+- The explicit typo-correction path remains unproven because `typo_corrected=false` was observed.
 - Rotate the Grafana password that was previously exposed during troubleshooting; never commit the replacement.
 - Verify Ollama image/model compatibility, CI results, secret scanning, and the final Compose configuration.
-- Set `GRAFANA_HOST_PORT=3002` in the local `.env` when port `3001` is occupied; the Compose file now supports this override.
+- Confirm minimum host resource guidance and whether service profiles are needed for a constrained local machine.
+- Set `GRAFANA_HOST_PORT=3002` in the local `.env` when port `3001` is occupied; the Compose file supports this override.
+

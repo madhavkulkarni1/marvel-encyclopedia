@@ -83,6 +83,23 @@ services:
       timeout: 5s
       retries: 15
 
+  kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-ec"]
+    command: |
+      for topic in rag.csv.raw rag.docs.normalized rag.docs.indexed rag.dlq; do
+        /opt/kafka/bin/kafka-topics.sh \
+          --bootstrap-server kafka:9092 \
+          --create --if-not-exists \
+          --topic "$topic" \
+          --partitions 1 \
+          --replication-factor 1
+      done
+    restart: "no"
+
   kafka-exporter:
     image: danielqsj/kafka-exporter:v1.8.0
     command: ["--kafka.server=kafka:9092"]
@@ -174,6 +191,8 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
       otel-collector:
         condition: service_started
     restart: unless-stopped
@@ -212,6 +231,8 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
       otel-collector:
         condition: service_started
     restart: unless-stopped

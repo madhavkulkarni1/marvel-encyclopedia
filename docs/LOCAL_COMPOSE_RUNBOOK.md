@@ -85,31 +85,77 @@ done
 docker compose start
 ```
 
-Kafka backup is valid only when the broker's active `log.dirs` points to `/var/lib/kafka/data`. Verify this before taking the archive; otherwise the named volume may be empty while Kafka is writing to an ephemeral container path. A quick post-backup integrity check is:
+Kafka backup is valid only when the broker's active `log.dirs` points to `/var/lib/kafka/data`. Verify this before taking the archive; otherwise the named volume may be empty while Kafka is writing to an ephemeral container path. A quick post-backup integrity and content check is:
 
 ```bash
 tar -tzf backups/kafka_data.tar.gz >/dev/null
+tar -xzOf backups/kafka_data.tar.gz ./meta.properties
 ```
+
+A valid Kafka archive must contain `meta.properties` (with `cluster.id`, `directory.id`, `node.id`), `__cluster_metadata-0`, the `rag.*` topic directories, and `__consumer_offsets-*`. An archive containing only `./` is empty and must not be used. In the validated backup set at `$env:USERPROFILE\marvel-encyclopedia-backups`, use `kafka_data_persistent.tar.gz` (1,961,580 bytes, 345 entries, `cluster.id=MkU3OEVBNTcwNTJENDM2Qk`, `directory.id=4nIrGSJyjzIgIZvOZAu8oQ`, `node.id=1`); the older `kafka_data.tar.gz` (93 bytes) is empty.
 
 Keep the resulting archives outside the repository and preferably on a separate device. A backup on the same physical disk does not protect against disk failure. Store backups securely; they may contain indexed dataset content and operational data.
 
 If the Compose project name has been overridden, inspect the actual volume names with `docker volume ls` and update `full_volume` accordingly before running the backup.
 
+### Ollama model backup (host installation)
+
+When using the default `OLLAMA_BASE_URL=http://host.docker.internal:11434`, Ollama runs on the **host**, not in Docker. The Compose `ollama_data` volume (and its `ollama_data.tar.gz` archive) is empty; model weights live in `%USERPROFILE%\.ollama\models` on Windows (`~/.ollama/models` on Linux/macOS). The project requires `nomic-embed-text` for embeddings and `qwen3.5:4b` for chat.
+
+Back up the host model directory when Ollama is idle, or plan to re-pull the two required models after a host rebuild:
+
+```powershell
+# PowerShell, host Ollama stopped/idle; choose an external backup destination
+tar -czf "$env:USERPROFILE\marvel-encyclopedia-backups\ollama_host_models.tar.gz" -C "$env:USERPROFILE\.ollama" models
+```
+
+Recovery is to restore that archive to `%USERPROFILE%\.ollama` or run `ollama pull nomic-embed-text` and `ollama pull qwen3.5:4b`, then verify `GET http://127.0.0.1:11434/api/tags` and the API `/readyz` endpoint. Do not start the Compose `ollama` service (`local-ollama` profile) at the same time as host Ollama on port 11434.
+
 ## Restore
 
 Restore is destructive to the target volumes. Do this only after confirming the archive set and that the target is the intended local Compose project. Prefer restoring into newly created, isolated test volumes first; do not overwrite the only copy of live data during a restore test.
 
-1. Stop the stack: `docker compose down`.
+### Isolated restore verification (non-destructive to production)
+
+Use a fresh, uniquely named volume and a temporary container per service; never extract into `marvel-encyclopedia_*` volumes during a test. Example for Qdrant:
+
+```bash
+# Bash
+TEST_VOL="marvel-restore-verify-$(date +%Y%m%d-%H%M%S)-qdrant"
+docker volume create "$TEST_VOL"
+docker run --rm -v "$TEST_VOL:/data" -v "$BACKUP_DIR:/backup:ro" alpine:3.20 \
+  tar -xzf /backup/qdrant_data.tar.gz -C /data
+docker run -d --name "restore-verify-qdrant" -v "$TEST_VOL:/qdrant/storage" qdrant/qdrant:v1.12.5
+curl -fsS http://localhost:6333/healthz
+```
+
+```powershell
+# PowerShell (with a loopback-only host port to avoid conflicts)
+$testVol = "marvel-restore-verify-" + (Get-Date -Format "yyyyMMdd-HHmmss") + "-qdrant"
+docker volume create $testVol
+docker run --rm -v "${testVol}:/data" -v "$env:USERPROFILE\marvel-encyclopedia-backups:/backup:ro" alpine sh -c "cd /data && tar -xzf /backup/qdrant_data.tar.gz"
+docker run -d --name "restore-verify-qdrant" -p 127.0.0.1:16333:6333 -v "${testVol}:/qdrant/storage" qdrant/qdrant:v1.12.5
+```
+
+Keep test containers off `marvel-encyclopedia_default` to avoid interfering with the live stack. Verify restored service health and data (collection point counts, index document counts, Kafka topics, Redis keys, Grafana dashboards/data sources, historical Prometheus metrics) before considering the archive usable.
+
+### Production restore (destructive; explicit operator action only)
+
+1. Stop the stack: `docker compose down` (never `docker compose down -v`).
 2. For each volume, inspect the exact volume name with `docker volume ls`.
 3. Clear only the intended target volume contents, then extract the corresponding archive. Example for Qdrant:
    ```bash
    docker run --rm -v marvel-encyclopedia_qdrant_data:/target alpine:3.20 sh -c 'find /target -mindepth 1 -delete'
    docker run --rm -v marvel-encyclopedia_qdrant_data:/target -v "$PWD/backups:/backup:ro" alpine:3.20 tar -xzf /backup/qdrant_data.tar.gz -C /target
    ```
-4. Repeat for each backed-up volume, matching archive to volume name.
-5. Start services with `docker compose up -d`, verify `docker compose ps`, and run the project smoke test.
+4. Repeat for each backed-up volume, matching archive to volume name. For Kafka, use `kafka_data_persistent.tar.gz` (or a freshly verified archive) and confirm `meta.properties` matches the configured `KAFKA_NODE_ID` and `CLUSTER_ID`. For Prometheus, preserve ownership (`nobody:nobody`) when extracting into `/prometheus`.
+5. Start services with `docker compose up -d`, verify `docker compose ps`, confirm `GET http://127.0.0.1:8001/readyz`, and run the project smoke test.
 
-Do not restore a volume archive over a running database. Do not delete volumes as a substitute for a restore.
+Do not restore a volume archive over a running database. Do not delete volumes as a substitute for a restore. Do not reuse a temporary test admin password for Grafana; supply the operator's configured `GF_SECURITY_ADMIN_PASSWORD` via `.env`.
+
+## Validated restore evidence (2026-12-29)
+
+Service-level isolated restore validation was completed on 2026-12-29 using volumes named `marvel-restore-validate-20261229-155030-<service>` and temporary containers `marvel-restore-validate-<service>-20261229-155030`. Results: Kafka PASS, Qdrant PASS, OpenSearch PASS, Redis PASS, Prometheus PARTIAL (historical data verified; isolated scrape topology not reproduced), Grafana PASS, Ollama NOT APPLICABLE for Docker-volume restore / NOT TESTED for host model restore. The production stack stayed healthy throughout; `/readyz` and `python scripts/smoke_test.py` passed afterward. Full archive hashes, exact commands, and verification output are in [Phase 6 restore validation](PHASE_6_RESTORE_VALIDATION.md).
 
 ## Troubleshooting
 

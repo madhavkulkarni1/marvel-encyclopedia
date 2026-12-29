@@ -108,6 +108,7 @@ Changes committed on the Phase 6 branch:
 - The smoke test defaults to the Compose API host port `8001`.
 - The Qdrant Python client is pinned to `1.13.3` to keep it within one minor version of the Compose Qdrant server `1.12.5`, rather than upgrading the existing data-bearing server across several minor versions. See [Qdrant compatibility guidance](https://qdrant.tech/documentation/faq/qdrant-fundamentals/).
 - The local operations runbook documents startup, Kafka topic initialization, persistent Kafka storage, smoke testing, endpoints, backup, and restore.
+- Service-level isolated restore validation was executed on 2026-12-29 for Kafka, Qdrant, OpenSearch, Redis, Prometheus, and Grafana, with an Ollama backup-architecture assessment. Full results, archive inventory, isolated volume names, commands, and evidence are recorded in [Phase 6 restore validation](docs/PHASE_6_RESTORE_VALIDATION.md).
 
 ### Runtime evidence supplied during local validation
 
@@ -124,10 +125,27 @@ The operator ran the local stack and reported:
 - The earlier smoke test verified ingestion, the Lionel Atwill answer, Redis cache-hit behavior, Prometheus metrics, and Jaeger trace presence.
 - The smoke test reported `typo_corrected=false`; successful retrieval of a misspelled query is not proof that the explicit typo-correction path ran.
 
+### Isolated restore validation results (2026-12-29)
+
+See [docs/PHASE_6_RESTORE_VALIDATION.md](docs/PHASE_6_RESTORE_VALIDATION.md) for the complete preflight inventory, SHA-256 hashes, isolated volume names, commands, and evidence.
+
+| Service | Image / version | Archive | Status |
+| --- | --- | --- | --- |
+| Kafka | `apache/kafka:3.9.0` | `kafka_data_persistent.tar.gz` | PASS — `meta.properties` cluster/node IDs matched; broker started; all 5 expected topics listed; topic metadata verified. |
+| Qdrant | `qdrant/qdrant:v1.12.5` | `qdrant_data.tar.gz` | PASS — `/healthz` passed; `marvel_catalog_v1` had 276 points; read-only scroll returned payload. |
+| OpenSearch | `opensearchproject/opensearch:2.18.0` | `opensearch_data.tar.gz` | PASS — green cluster; `marvel_catalog_v1` had 276 docs; read-only search succeeded. |
+| Redis | `redis:7.4-alpine` (7.4.12) | `redis_data.tar.gz` | PASS — RDB-only persistence; 12 keys loaded; `dataset:version` and 9 embedding keys verified read-only. |
+| Prometheus | `prom/prometheus:v2.55.1` | `prometheus_data.tar.gz` | PARTIAL — TSDB/WAL replayed; 295 metric names; historical `up` series available, but isolated live scraping was not reproduced. |
+| Grafana | `grafana/grafana:11.3.1` | `grafana_data.tar.gz` | PASS — `/api/health` database `ok`; restored `Marvel RAG` dashboard, 2 data sources, 1 user; temporary test password not recorded. |
+| Ollama | Host Ollama app (no Docker service active) | `ollama_data.tar.gz` (empty) | NOT APPLICABLE / NOT TESTED — Docker volume archive has no model data; host `%USERPROFILE%\.ollama\models` (~16.3 GB, 29 blobs) is not covered. |
+
+After all isolated tests, the production stack remained healthy (`docker compose ps`), `/readyz` reported all dependencies ready, and `python scripts/smoke_test.py` passed without disruption. No production volume was deleted, overwritten, extracted into, reset, or pruned; no AWS resource was provisioned; PR #5 was not merged.
+
 ### Remaining validation before Phase 6 completion
 
-- Perform an actual restore of the fresh Kafka archive into a separate isolated Kafka test target and verify broker startup, topic metadata, and application-level behavior. Do not overwrite or delete the operator's live volumes.
-- Complete an isolated restore test for the other stateful service backups and verify that the API can answer a known query from restored indexes. Existing isolated extraction checks are not equivalent to service-level restore tests.
+- Run an application-level recovery test on a separate disposable stack using restored Qdrant, OpenSearch, Redis, and Kafka volumes and verify the API can answer a known query from the restored indexes. Isolated service-level restore is demonstrated; the full Workstream 3 API-on-restored-indexes exit gate is not yet closed.
+- Replace the obsolete empty `kafka_data.tar.gz` with `kafka_data_persistent.tar.gz` in documentation/operator workflows and avoid reusing the empty archive.
+- Add and test a host-Ollama model backup/recovery procedure for `%USERPROFILE%\.ollama\models` (or explicit re-pull of `nomic-embed-text` and `qwen3.5:4b`).
 - Rebuild the API and ingestor images with the Qdrant client pin and verify there is no client/server compatibility warning.
 - Verify the smoke test on a clean checkout with its default API URL and capture the full output as reproducible evidence.
 - The explicit typo-correction path remains unproven because `typo_corrected=false` was observed.

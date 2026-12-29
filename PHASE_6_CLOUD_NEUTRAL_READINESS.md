@@ -16,20 +16,11 @@ Make the existing Docker Compose deployment repeatable, safer to operate, recove
 - No destructive volume reset is part of normal startup or recovery.
 - The full stack is resource-intensive; document minimum host resources and provide service profiles where practical.
 
-## Current baseline and risks to address
+## Initial baseline findings
 
-The Phase 2 Compose stack already defines persistent named volumes for Qdrant, OpenSearch, Redis, Kafka, Prometheus, Grafana, and Ollama. It also includes API and ingestor containers plus observability services.
+The initial Phase 2 Compose stack defined persistent named volumes for Qdrant, OpenSearch, Redis, Kafka, Prometheus, Grafana, and Ollama, alongside the API, ingestor, and observability services.
 
-The current Compose file needs a deployment-safety review before it is treated as a public or production configuration:
-
-- Host ports are published without an explicit loopback bind address, which can expose services on network interfaces.
-- Grafana anonymous access is configured with the Admin role.
-- OpenSearch runs with its security plugin disabled.
-- Ollama uses the mutable `latest` image tag.
-- Backup and restore procedures for named volumes are not yet defined in the Compose documentation.
-- Local Ollama connectivity defaults to a host service, so first-run setup and model availability need explicit checks.
-
-These are readiness findings, not claims that the local Phase 2 validation failed.
+The initial safety review identified broad host-port bindings, Grafana anonymous administrator access, a mutable Ollama image tag, and missing backup/restore guidance. Subsequent implementation work addresses several of these findings. OpenSearch security remains disabled for local development and must not be exposed beyond loopback without a separate security design.
 
 ## Workstream 1 — Safe local runtime
 

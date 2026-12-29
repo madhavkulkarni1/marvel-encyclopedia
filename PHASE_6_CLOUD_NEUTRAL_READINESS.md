@@ -107,12 +107,34 @@ Phase 6 is complete when the local Compose stack is safe by default, reproducibl
 
 ## Implementation progress
 
-Initial hardening has been committed on the Phase 6 branch:
+Changes committed on the Phase 6 branch:
 
-- All published Compose ports now bind to `127.0.0.1` by default, configurable through `HOST_BIND_IP`.
-- Grafana anonymous access is disabled and Compose requires `GRAFANA_ADMIN_PASSWORD`.
-- The Ollama image is pinned to an explicit version tag rather than `latest`.
-- `.env.example` documents the local bind address, required Grafana password, and Ollama image setting.
-- `docs/LOCAL_COMPOSE_RUNBOOK.md` documents startup, endpoints, routine operation, volume backup, and restore.
+- Published Compose ports bind to `127.0.0.1` by default through `HOST_BIND_IP`.
+- Grafana anonymous access and signups are disabled; a non-empty `GRAFANA_ADMIN_PASSWORD` is required.
+- The Ollama image uses an explicit version tag instead of `latest`.
+- `.env.example` documents local-only configuration.
+- The `kafka-init` one-shot service creates the four application topics idempotently after Kafka becomes healthy. The API and ingestor wait for successful topic initialization.
+- The smoke test defaults to the Compose API host port `8001`.
+- The Qdrant Python client is pinned to `1.13.3` to keep it within one minor version of the Compose Qdrant server `1.12.5`, rather than upgrading the existing data-bearing server across several minor versions. See [Qdrant compatibility guidance](https://qdrant.tech/documentation/faq/qdrant-fundamentals/).
+- The local operations runbook documents Kafka topic initialization and the smoke-test command.
 
-**Validation status:** these changes have not yet been executed against a Docker daemon. Compose interpolation, image availability, service startup, and backup/restore must be verified on the local Windows/Docker environment before the Phase 6 exit gate can be marked complete.
+### Runtime evidence supplied during local validation
+
+The operator ran the local stack and reported:
+
+- Compose services started; the published ports were bound to loopback. Grafana required a local host-port change from `3001` to `3002` because port `3001` was already occupied on that machine.
+- Kafka consumer group reached offset `276` with lag `0`.
+- Qdrant collection `marvel_catalog_v1` contained `276` points.
+- OpenSearch index `marvel_catalog_v1` contained `276` documents.
+- The end-to-end smoke test passed readiness, ingestion trigger, retrieval of the Lionel Atwill answer, Redis cache-hit behavior, Prometheus metrics, and Jaeger trace checks.
+- The smoke test reported `typo_corrected=false`; successful retrieval of a misspelled query is not proof that the explicit typo-correction path ran.
+
+### Remaining validation before Phase 6 completion
+
+- Rebuild the API and ingestor images with the Qdrant client pin and verify there is no client/server compatibility warning.
+- Recreate containers without deleting named volumes and verify `kafka-init` creates missing topics and safely leaves existing topics/data intact.
+- Verify the smoke test works with its default API URL on the local machine.
+- Verify restart persistence and perform an actual backup/restore test in a separate, explicitly selected test target. Do not reset or delete the operator's existing volumes.
+- Rotate the Grafana password that was previously exposed during troubleshooting; never commit the replacement.
+- Verify Ollama image/model compatibility, CI results, secret scanning, and the final Compose configuration.
+- Reconcile the local Grafana port override (`3002`) with the default runbook port (`3001`) when applying the branch locally.

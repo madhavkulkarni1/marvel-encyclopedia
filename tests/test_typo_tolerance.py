@@ -138,3 +138,33 @@ async def test_hybrid_retriever_skips_typo_fallback_when_retrieval_is_strong() -
     assert typo_corrected is False
     assert os_stub.queries == ["Captain America"]
     assert docs[0].metadata["doc_id"] == "cap-1944"
+
+
+class _SuggestClient:
+    def __init__(self, suggestion: str) -> None:
+        self.suggestion = suggestion
+        self.body: dict[str, object] | None = None
+
+    def search(self, index: str, body: dict[str, object]) -> dict[str, object]:
+        self.body = body
+        return {
+            "suggest": {
+                "title_phrase": [
+                    {"options": [{"text": self.suggestion}]}
+                ]
+            }
+        }
+
+
+def test_phrase_suggester_allows_first_character_correction() -> None:
+    from app.rag.opensearch_store import OpenSearchStore
+
+    client = _SuggestClient("loki")
+    store = OpenSearchStore(Settings(), client=client)  # type: ignore[arg-type]
+
+    assert store.suggest_correction("zoki") == "loki"
+    assert client.body is not None
+    direct_generator = client.body["suggest"]["title_phrase"]["phrase"]["direct_generator"]  # type: ignore[index]
+    assert direct_generator == [
+        {"field": "document", "suggest_mode": "always", "prefix_length": 0}
+    ]

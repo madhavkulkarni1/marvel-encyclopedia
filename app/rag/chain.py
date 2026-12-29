@@ -238,7 +238,7 @@ class MarvelRAGService:
             )
             return cached
 
-        docs, typo_corrected = await self.retriever.ahybrid_search(
+        docs, typo_corrected, corrected_query = await self.retriever.ahybrid_search_with_correction(
             req.query, filters=req.filters, top_k=req.top_k
         )
         if not docs:
@@ -271,7 +271,7 @@ class MarvelRAGService:
                         {
                             "context": context_str,
                             "question": _generation_question(
-                                req.query, getattr(self.retriever, "last_corrected_query", None)
+                                req.query, corrected_query
                             ),
                         },
                         config={"callbacks": [cb]},
@@ -316,7 +316,7 @@ class MarvelRAGService:
             return
 
         _record_untrusted_signals("user_question", [req.query])
-        docs, typo_corrected = await self.retriever.ahybrid_search(
+        docs, typo_corrected, corrected_query = await self.retriever.ahybrid_search_with_correction(
             req.query, filters=req.filters, top_k=req.top_k
         )
         if not docs:
@@ -342,7 +342,7 @@ class MarvelRAGService:
                     {
                         "context": context_str,
                         "question": _generation_question(
-                            req.query, getattr(self.retriever, "last_corrected_query", None)
+                            req.query, corrected_query
                         ),
                     },
                     config={"callbacks": [cb]},

@@ -2,12 +2,26 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
+import logging
 import uuid
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from app.common.models import DocType, NormalizedDocEvent
+from app.common.security import (
+    MAX_CSV_FILE_BYTES,
+    MAX_CSV_ROWS,
+    MAX_DOC_TEXT_CHARS,
+    MAX_METADATA_FIELD_CHARS,
+    count_injection_signals,
+    redact_secret_material,
+    sanitize_untrusted_text,
+)
+
+logger = logging.getLogger(__name__)
 
 REQUIRED_FILES = (
     "marvel_master.csv",
@@ -49,7 +63,20 @@ def _clean_str(val: str | None) -> str:
     if not val:
         return ""
     cleaned = val.strip()
-    return "" if cleaned.upper() in {"N/A", "NONE"} else cleaned
+    if cleaned.upper() in {"N/A", "NONE"}:
+        return ""
+    cleaned = redact_secret_material(cleaned)
+    return sanitize_untrusted_text(cleaned, MAX_METADATA_FIELD_CHARS)
+
+
+def _validate_csv_file(path: Path) -> bytes:
+    """Read a fixed-name CSV with strict UTF-8 decoding and size limits."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing required CSV file: {path}")
+    size = path.stat().st_size
+    if size == 0 or size > MAX_CSV_FILE_BYTES:
+        raise ValueError(f"CSV file size outside allowed bounds: {path.name}")
+    return path.read_bytes()
 
 
 def compute_dataset_version(csv_dir: Path) -> str:
@@ -57,10 +84,9 @@ def compute_dataset_version(csv_dir: Path) -> str:
     hasher = hashlib.sha256()
     for name in REQUIRED_FILES:
         file_path = csv_dir / name
-        if not file_path.exists():
-            raise FileNotFoundError(f"Missing required CSV file: {file_path}")
+        raw = _validate_csv_file(file_path)
         hasher.update(name.encode("utf-8"))
-        hasher.update(file_path.read_bytes())
+        hasher.update(raw)
     return f"v-{hasher.hexdigest()[:12]}"
 
 
@@ -71,17 +97,29 @@ def make_doc_ids(
     title: str,
     year: int | None,
     chunk_idx: int,
-) -> tuple[str, str]:
-    """Return deterministic (32-char hex doc_id, UUID string for Qdrant)."""
+) -> tuple[str, UUID]:
+    """Return deterministic (32-char hex doc_id, UUID for Qdrant)."""
     raw = f"{doc_type}|{master_id}|{tmdb_id}|{title}|{year or ''}|{chunk_idx}"
     doc_id = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
-    point_uuid = str(uuid.UUID(doc_id))
-    return doc_id, point_uuid
+    return doc_id, uuid.UUID(doc_id)
 
 
 def _read_csv(path: Path) -> list[dict[str, str]]:
-    with path.open("r", encoding="utf-8", newline="") as f:
-        return list(csv.DictReader(f))
+    raw = _validate_csv_file(path)
+    text = raw.decode("utf-8", errors="strict")
+    rows = list(csv.DictReader(io.StringIO(text, newline="")))
+    if len(rows) > MAX_CSV_ROWS:
+        raise ValueError(f"CSV row count exceeds limit of {MAX_CSV_ROWS}: {path.name}")
+    signals = sum(
+        count_injection_signals(" ".join(str(v or "") for v in row.values())) for row in rows
+    )
+    if signals:
+        logger.warning(
+            "Heuristic injection signals observed in %s (count=%d); treating content as untrusted",
+            path.name,
+            signals,
+        )
+    return rows
 
 
 def load_normalized_documents(
@@ -114,9 +152,9 @@ def load_normalized_documents(
     docs: list[NormalizedDocEvent] = []
 
     for master in master_rows:
-        master_id = master["id"].strip()
-        title = master["title"].strip()
-        year_str = master["year"].strip()
+        master_id = _clean_str(master.get("id"))[:64]
+        title = _clean_str(master.get("title"))
+        year_str = _clean_str(master.get("year"))[:16]
         year = _safe_int(year_str)
         tmdb_id = _clean_str(master.get("tmdb_id"))
         universe = _clean_str(master.get("universe")) or "Unknown"
@@ -132,10 +170,14 @@ def load_normalized_documents(
         top5_cast = _clean_str(master.get("top5_cast"))
 
         rag_row = rag_by_id.get(master_id, {})
-        base_doc = (rag_row.get("document") or "").strip()
+        base_doc = sanitize_untrusted_text(
+            redact_secret_material(rag_row.get("document") or ""), MAX_DOC_TEXT_CHARS
+        )
 
         title_ratings = ratings_by_key.get((title, year_str), {})
-        ratings_line = ", ".join(f"{src}: {val}" for src, val in sorted(title_ratings.items()))
+        ratings_line = _clean_str(
+            ", ".join(f"{src}: {val}" for src, val in sorted(title_ratings.items()))
+        )
         cast_entries = cast_by_key.get((title, year_str), [])
         character_names = [
             _clean_str(c.get("character")) for c in cast_entries if _clean_str(c.get("character"))
@@ -154,7 +196,7 @@ def load_normalized_documents(
         if ratings_line:
             overview_parts.append(f"Normalized Ratings: {ratings_line}")
         overview_parts.append(f"MCU Canon: {'Yes' if is_mcu_canon else 'No'} | Type: {media_type}")
-        overview_text = "\n".join(overview_parts)
+        overview_text = sanitize_untrusted_text("\n".join(overview_parts), MAX_DOC_TEXT_CHARS)
 
         doc_id, point_uuid = make_doc_ids("title_overview", master_id, tmdb_id, title, year, 0)
         overview_meta: dict[str, Any] = {
@@ -207,11 +249,12 @@ def load_normalized_documents(
                     elif actor:
                         pairs.append(actor)
 
-                cast_text = (
+                cast_text = sanitize_untrusted_text(
                     f"Title: {title} ({year_str})\n"
                     f"Universe: {universe} | MCU Phase: {mcu_phase}\n"
                     f"Cast Roster (Part {chunk_idx + 1}/{total_chunks}): "
-                    + "; ".join(pairs)
+                    + "; ".join(pairs),
+                    MAX_DOC_TEXT_CHARS,
                 )
                 c_doc_id, c_uuid = make_doc_ids(
                     "cast_roster", master_id, tmdb_id, title, year, chunk_idx

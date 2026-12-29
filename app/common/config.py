@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     ollama_chat_model: str = "qwen3.5:4b"
     ollama_num_ctx: int = 4096
     ollama_temperature: float = 0.1
+    ollama_reasoning: bool = False
     ollama_timeout_sec: float = 120.0
 
     # Qdrant
@@ -57,6 +58,10 @@ class Settings(BaseSettings):
     rrf_k: int = 60
     typo_fallback_os_score_threshold: float = 1.5
     typo_fallback_qdrant_score_threshold: float = 0.55
+
+    # Security
+    rag_admin_token: str = ""
+    max_request_body_bytes: int = 16384
 
     # OpenTelemetry
     otel_service_name: str = "marvel-rag-api"

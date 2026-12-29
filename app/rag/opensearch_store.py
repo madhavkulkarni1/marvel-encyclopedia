@@ -7,6 +7,12 @@ from opensearchpy import OpenSearch
 
 from app.common.config import Settings
 from app.common.models import NormalizedDocEvent, QueryFilters
+from app.common.security import (
+    MAX_FILTER_STR_CHARS,
+    MAX_QUERY_CHARS,
+    sanitize_metadata,
+    sanitize_untrusted_text,
+)
 from app.common.telemetry import RAG_RETRIEVAL_DURATION
 from app.rag.qdrant_store import RetrievalHit
 
@@ -80,18 +86,27 @@ INDEX_DEFINITION: dict[str, Any] = {
 
 
 def build_typo_tolerant_query(query: str, filters: QueryFilters | None = None) -> dict[str, Any]:
-    """Construct OpenSearch fuzzy + edge-ngram query with optional metadata filters."""
+    """Construct OpenSearch fuzzy + edge-ngram query with optional metadata filters.
+
+    All user input is passed as structured JSON values (never string concatenation),
+    and no script or query_string clauses are emitted.
+    """
+    safe_query = sanitize_untrusted_text(str(query), MAX_QUERY_CHARS)
     filter_clauses: list[dict[str, Any]] = []
     if filters:
-        if filters.year is not None:
-            filter_clauses.append({"term": {"year": filters.year}})
+        if filters.year is not None and 1800 <= filters.year <= 2100:
+            filter_clauses.append({"term": {"year": int(filters.year)}})
         if filters.universe is not None:
-            filter_clauses.append({"term": {"universe": filters.universe}})
+            filter_clauses.append(
+                {"term": {"universe": str(filters.universe)[:MAX_FILTER_STR_CHARS]}}
+            )
         if filters.mcu_phase is not None:
-            filter_clauses.append({"term": {"mcu_phase": filters.mcu_phase}})
+            filter_clauses.append(
+                {"term": {"mcu_phase": str(filters.mcu_phase)[:MAX_FILTER_STR_CHARS]}}
+            )
         if filters.is_mcu_canon is not None:
-            filter_clauses.append({"term": {"is_mcu_canon": filters.is_mcu_canon}})
-        if filters.doc_type is not None:
+            filter_clauses.append({"term": {"is_mcu_canon": bool(filters.is_mcu_canon)}})
+        if filters.doc_type is not None and filters.doc_type in {"title_overview", "cast_roster"}:
             filter_clauses.append({"term": {"doc_type": filters.doc_type}})
 
     return {
@@ -99,7 +114,7 @@ def build_typo_tolerant_query(query: str, filters: QueryFilters | None = None) -
             "should": [
                 {
                     "multi_match": {
-                        "query": query,
+                        "query": safe_query,
                         "fields": ["title^4", "characters^3", "actors^3", "plot^1.5", "document"],
                         "type": "best_fields",
                         "fuzziness": "AUTO",
@@ -109,7 +124,7 @@ def build_typo_tolerant_query(query: str, filters: QueryFilters | None = None) -
                 },
                 {
                     "multi_match": {
-                        "query": query,
+                        "query": safe_query,
                         "fields": ["title.ngram^2", "actors.ngram^2", "characters.ngram^2"],
                         "type": "phrase_prefix",
                     }
@@ -153,12 +168,13 @@ class OpenSearchStore:
             self.client.indices.create(index=self.index, body=INDEX_DEFINITION)
 
     def index_document(self, event: NormalizedDocEvent) -> None:
+        # Canonical fields are applied last so untrusted metadata cannot override them.
         body = {
+            **event.metadata,
             "doc_id": event.doc_id,
             "doc_type": event.doc_type,
             "document": event.text,
             "dataset_version": event.dataset_version,
-            **event.metadata,
         }
         self.client.index(index=self.index, id=event.doc_id, body=body, refresh=False)
 
@@ -170,18 +186,21 @@ class OpenSearchStore:
     ) -> list[RetrievalHit]:
         t0 = time.perf_counter()
         try:
-            body = {"size": top_k, "query": build_typo_tolerant_query(query, filters)}
+            body = {
+                "size": max(1, min(int(top_k), 20)),
+                "query": build_typo_tolerant_query(query, filters),
+            }
             resp = self.client.search(index=self.index, body=body)
             hits: list[RetrievalHit] = []
             for item in resp.get("hits", {}).get("hits", []):
                 src = dict(item.get("_source", {}))
-                doc_id = str(src.get("doc_id") or item.get("_id"))
-                text = str(src.pop("document", ""))
+                doc_id = str(src.get("doc_id") or item.get("_id"))[:64]
+                text = sanitize_untrusted_text(str(src.pop("document", "")))
                 hits.append(
                     RetrievalHit(
                         doc_id=doc_id,
                         text=text,
-                        metadata=src,
+                        metadata=sanitize_metadata(src),
                         score=float(item.get("_score") or 0.0),
                         backend="opensearch",
                     )
@@ -195,13 +214,15 @@ class OpenSearchStore:
         body = {
             "size": 0,
             "suggest": {
-                "text": query,
+                "text": sanitize_untrusted_text(str(query), MAX_QUERY_CHARS),
                 "title_phrase": {
                     "phrase": {
                         "field": "document",
                         "size": 1,
                         "gram_size": 2,
-                        "direct_generator": [{"field": "document", "suggest_mode": "always"}],
+                        "direct_generator": [
+                            {"field": "document", "suggest_mode": "always", "prefix_length": 0}
+                        ],
                     }
                 },
             },

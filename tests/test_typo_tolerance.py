@@ -77,6 +77,32 @@ class _StubOpenSearch:
         return "Captain America"
 
 
+class _StrongQdrant(_StubQdrant):
+    def search(
+        self, vector: list[float], filters: QueryFilters | None, top_k: int
+    ) -> list[RetrievalHit]:
+        hits = super().search(vector, filters, top_k)
+        hits[0].score = 0.9
+        return hits
+
+
+class _StrongOpenSearch(_StubOpenSearch):
+    def suggest_correction(self, query: str) -> str | None:
+        raise AssertionError("Correction must not run when initial retrieval is strong")
+
+    def search(self, query: str, filters: QueryFilters | None, top_k: int) -> list[RetrievalHit]:
+        self.queries.append(query)
+        return [
+            RetrievalHit(
+                doc_id="cap-1944",
+                text="Title: Captain America (1944)",
+                metadata={"title": "Captain America", "year": 1944, "doc_type": "title_overview"},
+                score=2.0,
+                backend="opensearch",
+            )
+        ]
+
+
 @pytest.mark.asyncio
 async def test_hybrid_retriever_triggers_typo_fallback_on_weak_scores() -> None:
     os_stub = _StubOpenSearch()
@@ -89,7 +115,119 @@ async def test_hybrid_retriever_triggers_typo_fallback_on_weak_scores() -> None:
     )
     retriever._embed_query = AsyncMock(return_value=[0.1] * 768)  # type: ignore[method-assign]
 
-    docs, typo_corrected = await retriever.ahybrid_search("Captian Amreica")
+    docs, typo_corrected, corrected_query = await retriever.ahybrid_search_with_correction(
+        "Captian Amreica"
+    )
     assert typo_corrected is True
+    assert corrected_query == "Captain America"
     assert os_stub.queries == ["Captian Amreica", "Captain America"]
     assert docs[0].metadata["doc_id"] == "cap-1944"
+
+
+
+@pytest.mark.asyncio
+async def test_hybrid_retriever_skips_typo_fallback_when_retrieval_is_strong() -> None:
+    os_stub = _StrongOpenSearch()
+    retriever = HybridMarvelRetriever(
+        settings=Settings(),
+        qdrant=_StrongQdrant(),  # type: ignore[arg-type]
+        opensearch=os_stub,  # type: ignore[arg-type]
+        cache=_StubCache(),  # type: ignore[arg-type]
+        top_k=5,
+    )
+    retriever._embed_query = AsyncMock(return_value=[0.1] * 768)  # type: ignore[method-assign]
+
+    docs, typo_corrected, corrected_query = await retriever.ahybrid_search_with_correction(
+        "Captain America"
+    )
+    assert typo_corrected is False
+    assert corrected_query is None
+    assert os_stub.queries == ["Captain America"]
+    assert docs[0].metadata["doc_id"] == "cap-1944"
+
+
+class _ConcurrentCorrectionOpenSearch(_StubOpenSearch):
+    def search(self, query: str, filters: QueryFilters | None, top_k: int) -> list[RetrievalHit]:
+        self.queries.append(query)
+        score = 0.5 if query in {"Captian Amreica", "Zoki"} else 6.0
+        return [
+            RetrievalHit(
+                doc_id=query,
+                text=query,
+                metadata={"title": query, "year": 2000, "doc_type": "title_overview"},
+                score=score,
+                backend="opensearch",
+            )
+        ]
+
+    def suggest_correction(self, query: str) -> str | None:
+        return {"Captian Amreica": "Captain America", "Zoki": "Loki"}.get(query)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_searches_keep_typo_corrections_request_scoped() -> None:
+    import asyncio
+
+    retriever = HybridMarvelRetriever(
+        settings=Settings(),
+        qdrant=_StubQdrant(),  # type: ignore[arg-type]
+        opensearch=_ConcurrentCorrectionOpenSearch(),  # type: ignore[arg-type]
+        cache=_StubCache(),  # type: ignore[arg-type]
+        top_k=5,
+    )
+    retriever._embed_query = AsyncMock(return_value=[0.1] * 768)  # type: ignore[method-assign]
+
+    first, second = await asyncio.gather(
+        retriever.ahybrid_search_with_correction("Captian Amreica"),
+        retriever.ahybrid_search_with_correction("Zoki"),
+    )
+
+    assert first[1:] == (True, "Captain America")
+    assert second[1:] == (True, "Loki")
+
+
+class _SuggestClient:
+    def __init__(self, suggestion: str) -> None:
+        self.suggestion = suggestion
+        self.body: dict[str, object] | None = None
+
+    def search(self, index: str, body: dict[str, object]) -> dict[str, object]:
+        self.body = body
+        return {
+            "suggest": {
+                "title_phrase": [
+                    {"options": [{"text": self.suggestion}]}
+                ]
+            }
+        }
+
+
+def test_phrase_suggester_allows_first_character_correction() -> None:
+    from app.rag.opensearch_store import OpenSearchStore
+
+    client = _SuggestClient("loki")
+    store = OpenSearchStore(Settings(), client=client)  # type: ignore[arg-type]
+
+    assert store.suggest_correction("zoki") == "loki"
+    assert client.body is not None
+    direct_generator = client.body["suggest"]["title_phrase"]["phrase"]["direct_generator"]  # type: ignore[index]
+    assert direct_generator == [
+        {"field": "document", "suggest_mode": "always", "prefix_length": 0}
+    ]
+
+
+
+def test_generation_question_explains_applied_typo_correction() -> None:
+    from app.rag.chain import _generation_question
+
+    question = _generation_question("Zoki", "Loki")
+
+    assert '"Zoki"' in question
+    assert '"Loki"' in question
+    assert "Answer about the corrected term" in question
+
+
+def test_generation_question_preserves_original_when_not_corrected() -> None:
+    from app.rag.chain import _generation_question
+
+    assert _generation_question("Who is Loki?", None) == "Who is Loki?"

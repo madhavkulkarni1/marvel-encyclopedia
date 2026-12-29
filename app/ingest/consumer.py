@@ -14,6 +14,12 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 
 from app.common.config import Settings, get_settings
 from app.common.models import DeadLetterEvent, IndexedDocEvent, NormalizedDocEvent
+from app.common.security import (
+    MAX_DLQ_ERROR_CHARS,
+    MAX_DLQ_PAYLOAD_CHARS,
+    redact_secret_material,
+    sanitize_untrusted_text,
+)
 from app.common.telemetry import (
     INGEST_DOCS_PROCESSED,
     extract_trace_context,
@@ -70,7 +76,7 @@ class IngestionConsumer:
     async def _process_event(self, event: NormalizedDocEvent, parent_ctx: Any) -> None:
         links = [Link(trace.get_current_span(parent_ctx).get_span_context())] if parent_ctx else []
         with self.tracer.start_as_current_span("ingest.consume_doc", links=links) as span:
-            span.set_attribute("doc.id", event.doc_id)
+            span.set_attribute("doc.id", event.doc_id[:64])
             span.set_attribute("doc.type", event.doc_type)
             span.set_attribute("dataset.version", event.dataset_version)
 
@@ -95,11 +101,17 @@ class IngestionConsumer:
             INGEST_DOCS_PROCESSED.labels(status="success").inc()
 
     def _send_to_dlq(self, raw_value: str, error: Exception, attempts: int = 3) -> None:
+        safe_error = sanitize_untrusted_text(
+            redact_secret_material(str(error)), MAX_DLQ_ERROR_CHARS
+        )
+        safe_payload = sanitize_untrusted_text(
+            redact_secret_material(raw_value), MAX_DLQ_PAYLOAD_CHARS
+        )
         dlq_event = DeadLetterEvent(
             failed_topic=self.settings.kafka_topic_normalized,
-            error=str(error),
+            error=safe_error,
             attempts=attempts,
-            raw_payload=raw_value,
+            raw_payload=safe_payload,
         )
         self.producer.produce(
             topic=self.settings.kafka_topic_dlq,
@@ -142,7 +154,10 @@ class IngestionConsumer:
                     event = NormalizedDocEvent.model_validate(json.loads(raw_str))
                     await self._process_event(event, parent_ctx)
                 except Exception as exc:
-                    logger.exception("Failed processing message; routing to DLQ: %s", exc)
+                    logger.error(
+                        "Failed processing message; routing to DLQ (%s)",
+                        type(exc).__name__,
+                    )
                     self._send_to_dlq(raw_str, exc)
                 finally:
                     consumer.commit(message=msg, asynchronous=False)

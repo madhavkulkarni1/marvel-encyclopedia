@@ -108,3 +108,19 @@ def test_rate_limit_returns_429() -> None:
     with TestClient(app) as client:
         r = client.post("/api/v1/query", json={"query": "Iron Man"})
         assert r.status_code == 429
+
+
+def test_frontend_homepage_is_served() -> None:
+    cache = _FakeCache()
+    app = create_app(
+        settings=Settings(),
+        cache=cache,  # type: ignore[arg-type]
+        qdrant=_FakeBackend(True),  # type: ignore[arg-type]
+        opensearch=_FakeBackend(True),  # type: ignore[arg-type]
+        rag_service=_FakeRAGService(cache),  # type: ignore[arg-type]
+    )
+    with TestClient(app) as client:
+        response = client.get("/")
+        assert response.status_code == 200
+        assert "Marvel Encyclopedia" in response.text
+        assert 'id="askForm"' in response.text

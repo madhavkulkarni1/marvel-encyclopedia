@@ -1,23 +1,42 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
 from typing import Any
 
+from pydantic import BaseModel, Field, field_validator
 from qdrant_client import QdrantClient, models
 
 from app.common.config import Settings
 from app.common.models import NormalizedDocEvent, QueryFilters
+from app.common.security import (
+    MAX_FILTER_STR_CHARS,
+    sanitize_metadata,
+    sanitize_untrusted_text,
+    validate_embedding_vector,
+)
 from app.common.telemetry import RAG_RETRIEVAL_DURATION
 
 
-@dataclass
-class RetrievalHit:
-    doc_id: str
-    text: str
-    metadata: dict[str, Any]
-    score: float
-    backend: str
+class RetrievalHit(BaseModel):
+    doc_id: str = Field(..., max_length=64)
+    text: str = Field(..., max_length=12000)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    score: float = 0.0
+    backend: str = ""
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def _sanitize_text(cls, value: Any) -> str:
+        return sanitize_untrusted_text(str(value or ""))
+
+    @field_validator("metadata")
+    @classmethod
+    def _sanitize_metadata(cls, value: dict[str, Any]) -> dict[str, Any]:
+        clean = sanitize_metadata(value)
+        # Canonical identity/text fields belong on the hit itself, not in untrusted metadata.
+        for key in ("doc_id", "document", "text", "dataset_version"):
+            clean.pop(key, None)
+        return clean
 
 
 class QdrantStore:
@@ -59,18 +78,19 @@ class QdrantStore:
             )
 
     def upsert_document(self, event: NormalizedDocEvent, vector: list[float]) -> None:
+        safe_vector = validate_embedding_vector(vector, self.settings.qdrant_vector_size)
         payload = {
-            **event.metadata,
+            **sanitize_metadata(event.metadata),
             "doc_id": event.doc_id,
-            "text": event.text,
+            "text": sanitize_untrusted_text(event.text),
             "dataset_version": event.dataset_version,
         }
         self.client.upsert(
             collection_name=self.collection,
             points=[
                 models.PointStruct(
-                    id=event.point_uuid,
-                    vector=vector,
+                    id=str(event.point_uuid),
+                    vector=safe_vector,
                     payload=payload,
                 )
             ],
@@ -88,13 +108,23 @@ class QdrantStore:
         if filters.universe is not None:
             conditions.append(
                 models.FieldCondition(
-                    key="universe", match=models.MatchValue(value=filters.universe)
+                    key="universe",
+                    match=models.MatchValue(
+                        value=sanitize_untrusted_text(
+                            str(filters.universe), MAX_FILTER_STR_CHARS
+                        )
+                    ),
                 )
             )
         if filters.mcu_phase is not None:
             conditions.append(
                 models.FieldCondition(
-                    key="mcu_phase", match=models.MatchValue(value=filters.mcu_phase)
+                    key="mcu_phase",
+                    match=models.MatchValue(
+                        value=sanitize_untrusted_text(
+                            str(filters.mcu_phase), MAX_FILTER_STR_CHARS
+                        )
+                    ),
                 )
             )
         if filters.is_mcu_canon is not None:
@@ -121,21 +151,21 @@ class QdrantStore:
         try:
             res = self.client.query_points(
                 collection_name=self.collection,
-                query=vector,
+                query=validate_embedding_vector(vector, self.settings.qdrant_vector_size),
                 query_filter=self.build_filter(filters),
-                limit=top_k,
+                limit=max(1, min(int(top_k), 20)),
                 with_payload=True,
             )
             hits: list[RetrievalHit] = []
             for point in res.points:
                 payload = dict(point.payload or {})
-                doc_id = str(payload.get("doc_id") or point.id)
-                text = str(payload.pop("text", ""))
+                doc_id = str(payload.get("doc_id") or point.id)[:64]
+                text = sanitize_untrusted_text(str(payload.pop("text", "")))
                 hits.append(
                     RetrievalHit(
                         doc_id=doc_id,
                         text=text,
-                        metadata=payload,
+                        metadata=sanitize_metadata(payload),
                         score=float(point.score),
                         backend="qdrant",
                     )

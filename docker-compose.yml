@@ -4,8 +4,8 @@ services:
   qdrant:
     image: qdrant/qdrant:v1.12.5
     ports:
-      - "6333:6333"
-      - "6334:6334"
+      - "${HOST_BIND_IP:-127.0.0.1}:6333:6333"
+      - "${HOST_BIND_IP:-127.0.0.1}:6334:6334"
     volumes:
       - qdrant_data:/qdrant/storage
     healthcheck:
@@ -26,7 +26,7 @@ services:
         soft: -1
         hard: -1
     ports:
-      - "9200:9200"
+      - "${HOST_BIND_IP:-127.0.0.1}:9200:9200"
     volumes:
       - opensearch_data:/usr/share/opensearch/data
     healthcheck:
@@ -38,7 +38,7 @@ services:
   redis:
     image: redis:7.4-alpine
     ports:
-      - "6379:6379"
+      - "${HOST_BIND_IP:-127.0.0.1}:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -52,7 +52,7 @@ services:
     environment:
       - REDIS_ADDR=redis://redis:6379
     ports:
-      - "9121:9121"
+      - "${HOST_BIND_IP:-127.0.0.1}:9121:9121"
     depends_on:
       redis:
         condition: service_healthy
@@ -60,10 +60,11 @@ services:
   kafka:
     image: apache/kafka:3.9.0
     ports:
-      - "29092:29092"
+      - "${HOST_BIND_IP:-127.0.0.1}:29092:29092"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
       KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
@@ -73,7 +74,7 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
     volumes:
       - kafka_data:/var/lib/kafka/data
@@ -83,11 +84,29 @@ services:
       timeout: 5s
       retries: 15
 
+  kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        for topic in rag.csv.raw rag.docs.normalized rag.docs.indexed rag.dlq; do
+          /opt/kafka/bin/kafka-topics.sh \
+            --bootstrap-server kafka:9092 \
+            --create --if-not-exists \
+            --topic "$${topic}" \
+            --partitions 1 \
+            --replication-factor 1
+        done
+    restart: "no"
+
   kafka-exporter:
     image: danielqsj/kafka-exporter:v1.8.0
     command: ["--kafka.server=kafka:9092"]
     ports:
-      - "9308:9308"
+      - "${HOST_BIND_IP:-127.0.0.1}:9308:9308"
     depends_on:
       kafka:
         condition: service_healthy
@@ -97,7 +116,7 @@ services:
     environment:
       - COLLECTOR_OTLP_ENABLED=true
     ports:
-      - "16686:16686"
+      - "${HOST_BIND_IP:-127.0.0.1}:16686:16686"
 
   otel-collector:
     image: otel/opentelemetry-collector:0.114.0
@@ -105,9 +124,9 @@ services:
     volumes:
       - ./infra/observability/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
     ports:
-      - "4317:4317"
-      - "4318:4318"
-      - "8888:8888"
+      - "${HOST_BIND_IP:-127.0.0.1}:4317:4317"
+      - "${HOST_BIND_IP:-127.0.0.1}:4318:4318"
+      - "${HOST_BIND_IP:-127.0.0.1}:8888:8888"
     depends_on:
       - jaeger
 
@@ -121,29 +140,29 @@ services:
       - ./infra/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus_data:/prometheus
     ports:
-      - "9090:9090"
+      - "${HOST_BIND_IP:-127.0.0.1}:9090:9090"
 
   grafana:
     image: grafana/grafana:11.3.1
     environment:
-      - GF_AUTH_ANONYMOUS_ENABLED=true
-      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env}
+      - GF_AUTH_ANONYMOUS_ENABLED=false
       - GF_USERS_ALLOW_SIGN_UP=false
     volumes:
       - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./infra/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafana_data:/var/lib/grafana
     ports:
-      - "3001:3000"
+      - "${HOST_BIND_IP:-127.0.0.1}:${GRAFANA_HOST_PORT:-3001}:3000"
     depends_on:
       - prometheus
       - jaeger
 
   ollama:
-    image: ollama/ollama:latest
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.5.7}
     profiles: ["local-ollama"]
     ports:
-      - "11434:11434"
+      - "${HOST_BIND_IP:-127.0.0.1}:11434:11434"
     volumes:
       - ollama_data:/root/.ollama
 
@@ -153,6 +172,13 @@ services:
       dockerfile: app/Dockerfile
       target: ingestor
     image: marvel-rag-ingestor:dev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
@@ -174,6 +200,8 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
       otel-collector:
         condition: service_started
     restart: unless-stopped
@@ -184,10 +212,17 @@ services:
       dockerfile: app/Dockerfile
       target: api
     image: marvel-rag-api:dev
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "8001:8000"
+      - "${HOST_BIND_IP:-127.0.0.1}:8001:8000"
     volumes:
       - ./marvel_cast.csv:/workspace/marvel_cast.csv:ro
       - ./marvel_master.csv:/workspace/marvel_master.csv:ro
@@ -201,6 +236,7 @@ services:
       OPENSEARCH_URL: http://opensearch:9200
       REDIS_URL: redis://redis:6379/0
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      RAG_ADMIN_TOKEN: ${RAG_ADMIN_TOKEN:?Set RAG_ADMIN_TOKEN in .env}
       OTEL_SERVICE_NAME: marvel-rag-api
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
     depends_on:
@@ -212,6 +248,8 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
       otel-collector:
         condition: service_started
     restart: unless-stopped

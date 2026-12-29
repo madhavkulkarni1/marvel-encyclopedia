@@ -32,6 +32,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=builder /install/ /usr/local/
 
+RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app \
+    --no-create-home --shell /usr/sbin/nologin app
+USER 10001:10001
+
 FROM runtime AS api
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

@@ -59,6 +59,10 @@ class Settings(BaseSettings):
     typo_fallback_os_score_threshold: float = 1.5
     typo_fallback_qdrant_score_threshold: float = 0.55
 
+    # Security
+    rag_admin_token: str = ""
+    max_request_body_bytes: int = 16384
+
     # OpenTelemetry
     otel_service_name: str = "marvel-rag-api"
     otel_exporter_otlp_endpoint: str = ""

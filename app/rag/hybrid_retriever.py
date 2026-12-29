@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import defaultdict
 from typing import Any
 
@@ -12,7 +13,12 @@ from pydantic import ConfigDict, SkipValidation
 
 from app.common.config import Settings
 from app.common.models import QueryFilters
-from app.common.telemetry import RAG_TYPO_FALLBACKS, setup_telemetry
+from app.common.telemetry import (
+    RAG_EMBEDDING_DURATION,
+    RAG_TYPO_FALLBACKS,
+    RAG_TYPO_SUGGEST_DURATION,
+    setup_telemetry,
+)
 from app.rag.cache import RedisCache
 from app.rag.opensearch_store import OpenSearchStore
 from app.rag.qdrant_store import QdrantStore, RetrievalHit
@@ -53,7 +59,6 @@ class HybridMarvelRetriever(BaseRetriever):
     cache: SkipValidation[RedisCache]
     filters: QueryFilters | None = None
     top_k: int = 5
-    last_typo_corrected: bool = False
 
     async def _embed_query(self, query: str) -> list[float]:
         cached = await self.cache.get_embedding(query)
@@ -82,6 +87,17 @@ class HybridMarvelRetriever(BaseRetriever):
         filters: QueryFilters | None = None,
         top_k: int | None = None,
     ) -> tuple[list[Document], bool]:
+        """Compatibility wrapper returning documents and correction status."""
+        docs, corrected, _ = await self.ahybrid_search_with_correction(query, filters, top_k)
+        return docs, corrected
+
+    async def ahybrid_search_with_correction(
+        self,
+        query: str,
+        filters: QueryFilters | None = None,
+        top_k: int | None = None,
+    ) -> tuple[list[Document], bool, str | None]:
+        """Return retrieval results with request-scoped typo-correction metadata."""
         tracer = setup_telemetry(
             self.settings.otel_service_name, self.settings.otel_exporter_otlp_endpoint
         )
@@ -89,10 +105,15 @@ class HybridMarvelRetriever(BaseRetriever):
         final_k = top_k or self.top_k
         per_store_k = self.settings.retrieval_top_k_per_store
         typo_corrected = False
+        suggestion: str | None = None
 
-        with tracer.start_as_current_span("rag.embed.ollama") as embed_span:
-            embed_span.set_attribute("model", self.settings.ollama_embed_model)
-            query_vector = await self._embed_query(query)
+        embed_started = time.perf_counter()
+        try:
+            with tracer.start_as_current_span("rag.embed.ollama") as embed_span:
+                embed_span.set_attribute("model", self.settings.ollama_embed_model)
+                query_vector = await self._embed_query(query)
+        finally:
+            RAG_EMBEDDING_DURATION.observe(time.perf_counter() - embed_started)
 
         async def _run_qdrant() -> list[RetrievalHit]:
             with tracer.start_as_current_span("rag.retrieve.qdrant") as span:
@@ -120,7 +141,11 @@ class HybridMarvelRetriever(BaseRetriever):
             top_os_score < self.settings.typo_fallback_os_score_threshold
             and top_qd_score < self.settings.typo_fallback_qdrant_score_threshold
         ):
-            suggestion = await asyncio.to_thread(self.opensearch.suggest_correction, query)
+            suggest_started = time.perf_counter()
+            try:
+                suggestion = await asyncio.to_thread(self.opensearch.suggest_correction, query)
+            finally:
+                RAG_TYPO_SUGGEST_DURATION.observe(time.perf_counter() - suggest_started)
             if suggestion:
                 typo_corrected = True
                 RAG_TYPO_FALLBACKS.inc()
@@ -144,17 +169,16 @@ class HybridMarvelRetriever(BaseRetriever):
             }
             docs.append(Document(page_content=hit.text, metadata=meta))
 
-        self.last_typo_corrected = typo_corrected
-        return docs, typo_corrected
+        return docs, typo_corrected, suggestion if typo_corrected else None
 
     def _get_relevant_documents(
         self, query: str, *, run_manager: CallbackManagerForRetrieverRun
     ) -> list[Document]:
-        docs, _ = asyncio.run(self.ahybrid_search(query))
+        docs, _, _ = asyncio.run(self.ahybrid_search_with_correction(query))
         return docs
 
     async def _aget_relevant_documents(
         self, query: str, *, run_manager: Any = None
     ) -> list[Document]:
-        docs, _ = await self.ahybrid_search(query)
+        docs, _, _ = await self.ahybrid_search_with_correction(query)
         return docs

@@ -2,9 +2,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "feat/phase-2-local-stack"]
   push:
-    branches: [main]
+    branches: [main, "feat/phase-3-terraform-infrastructure"]
 
 permissions:
   contents: read

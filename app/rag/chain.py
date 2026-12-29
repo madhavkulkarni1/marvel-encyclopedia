@@ -238,9 +238,18 @@ class MarvelRAGService:
             )
             return cached
 
-        docs, typo_corrected, corrected_query = await self.retriever.ahybrid_search_with_correction(
-            req.query, filters=req.filters, top_k=req.top_k
+        search_with_correction = getattr(
+            self.retriever, "ahybrid_search_with_correction", None
         )
+        if search_with_correction is not None:
+            docs, typo_corrected, corrected_query = await search_with_correction(
+                req.query, filters=req.filters, top_k=req.top_k
+            )
+        else:
+            docs, typo_corrected = await self.retriever.ahybrid_search(
+                req.query, filters=req.filters, top_k=req.top_k
+            )
+            corrected_query = None
         if not docs:
             RAG_EMPTY_CONTEXT.inc()
             resp = QueryResponse(
@@ -316,9 +325,18 @@ class MarvelRAGService:
             return
 
         _record_untrusted_signals("user_question", [req.query])
-        docs, typo_corrected, corrected_query = await self.retriever.ahybrid_search_with_correction(
-            req.query, filters=req.filters, top_k=req.top_k
+        search_with_correction = getattr(
+            self.retriever, "ahybrid_search_with_correction", None
         )
+        if search_with_correction is not None:
+            docs, typo_corrected, corrected_query = await search_with_correction(
+                req.query, filters=req.filters, top_k=req.top_k
+            )
+        else:
+            docs, typo_corrected = await self.retriever.ahybrid_search(
+                req.query, filters=req.filters, top_k=req.top_k
+            )
+            corrected_query = None
         if not docs:
             RAG_EMPTY_CONTEXT.inc()
             msg = "I do not have enough information in the Marvel dataset to answer that."

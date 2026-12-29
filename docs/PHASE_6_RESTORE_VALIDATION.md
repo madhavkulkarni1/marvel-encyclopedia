@@ -22,11 +22,11 @@ Scope: service-level restore validation for Kafka, Qdrant, OpenSearch, Redis, Pr
 | Qdrant | `qdrant/qdrant:v1.12.5` | `qdrant_data.tar.gz` | `marvel-restore-validate-20261229-155030-qdrant` | **PASS** | `/healthz` passed; `marvel_catalog_v1` loaded; 276 points; read-only scroll returned stored payload. |
 | OpenSearch | `opensearchproject/opensearch:2.18.0` | `opensearch_data.tar.gz` | `marvel-restore-validate-20261229-155030-opensearch` | **PASS** | cluster health green; `marvel_catalog_v1` with 276 docs; read-only `match_all` search returned a stored document. |
 | Redis | `redis:7.4-alpine` (7.4.12) | `redis_data.tar.gz` | `marvel-restore-validate-20261229-155030-redis` | **PASS** | RDB loaded (12 keys, 1 expired at load); `PONG`; `dataset:version=v-afa1c6a12089`; 9 `emb:nomic:*` keys. |
-| Prometheus | `prom/prometheus:v2.55.1` | `prometheus_data.tar.gz` | `marvel-restore-validate-20261229-155030-prometheus` | **PARTIAL** | TSDB/WAL replayed; `/-/ready` 200; 295 metric names; historical `up{job="kafka"}` at 2026-12-28T10:00Z was `1` (7 hourly samples across 5 jobs). A live instant query after startup returned `0` because scrapes targeted production endpoints; full isolated scrape topology was not reproduced. |
+| Prometheus | `prom/prometheus:v2.55.1` | `prometheus_data.tar.gz` | `marvel-restore-validate-20261229-155030-prometheus`; fresh live-scrape volume `marvel-prom-restore-live-20261229-230913-prometheus` | **PASS** | TSDB/WAL replayed; `/-/ready` 200; 295 metric names; historical `up` series available with 7 hourly samples across 5 jobs. Follow-up live-scrape validation on an isolated network: all 5 targets `UP`, instant `up` returned `1` for all 5 jobs, 5 consecutive fresh scrape cycles succeeded at 10s intervals, and historical data remained queryable. See [Prometheus isolated live-scrape validation](#prometheus-isolated-live-scrape-validation-2026-12-29). |
 | Grafana | `grafana/grafana:11.3.1` | `grafana_data.tar.gz` | `marvel-restore-validate-20261229-155030-grafana` | **PASS** | `/api/health` database `ok`; SQLite DB contained 1 dashboard (`Marvel RAG`), 2 data sources (`prometheus`, `jaeger`), and 1 user. Temporary test admin password was generated and never recorded. |
 | Ollama | Host Ollama application (`ollama.exe`), not Compose service | `ollama_data.tar.gz` (empty) | none — empty archive, no volume created | **NOT APPLICABLE** (Docker-volume restore) / **NOT TESTED** (host model restore) | Archive contains only `./`; host models are under `%USERPROFILE%\.ollama\models` (~16.3 GB across 29 blobs); no model backup/restore was performed. |
 
-Overall outcome: 5 PASS, 1 PARTIAL, 0 FAIL, 0 NOT TESTED (service-level), 1 NOT APPLICABLE (Ollama Docker-volume restore). Service-level restore is validated; see [Workstream 3 — Isolated API-level recovery validation](#workstream-3--isolated-api-level-recovery-validation-2026-12-29) for the subsequent application-level proof.
+Overall outcome (after the Prometheus follow-up run): 6 PASS, 0 PARTIAL, 0 FAIL, 0 NOT TESTED (service-level), 1 NOT APPLICABLE (Ollama Docker-volume restore). Service-level restore is validated; see [Workstream 3 — Isolated API-level recovery validation](#workstream-3--isolated-api-level-recovery-validation-2026-12-29) for the subsequent application-level proof.
 
 > Correction to the initial 15:30 run inventory: no isolated volume `marvel-restore-validate-20261229-155030-ollama` was ever created (the empty Ollama archive was not extracted). Six service volumes from that run exist and were preserved.
 
@@ -97,7 +97,9 @@ Temporary containers were named `marvel-restore-validate-<service>-20261229-1550
 - `PING` -> `PONG`; `INFO keyspace` -> `db0:keys=12,expires=11`.
 - Read-only checks: `TYPE dataset:version` -> `string`; `GET dataset:version` -> `v-afa1c6a12089`; 9 keys matching `emb:nomic:*`. No keys were flushed or modified.
 
-### Prometheus (PARTIAL)
+### Prometheus (PASS after follow-up live-scrape validation)
+
+Initial TSDB restore check (2026-12-29 15:30 IST) was **PARTIAL**: historical data was readable, but a fresh instant `up` query returned `0` because the isolated instance tried to scrape production service names, which did not resolve on its isolated network.
 
 - Original image `prom/prometheus:v2.55.1`, config mounted from `infra/observability/prometheus.yml`, command `--config.file=/etc/prometheus/prometheus.yml --enable-feature=exemplar-storage --storage.tsdb.path=/prometheus`.
 - Extracted `prometheus_data.tar.gz` into `marvel-restore-validate-20261229-155030-prometheus`: 4 TSDB blocks with `meta.json`, `chunks_head`, `wal`, `queries.active`.
@@ -107,7 +109,8 @@ Temporary containers were named `marvel-restore-validate-<service>-20261229-1550
 - `GET /api/v1/label/__name__/values`: 295 metric names (including `up`, `app_info`, `collections_total`).
 - `GET /api/v1/query_range?query=up&start=2026-12-28T00:00:00Z&end=2026-12-29T12:00:00Z&step=3600s`: `success`, 5 series (`kafka`, `otel-collector`, `qdrant`, etc.), 7 hourly samples each from `1798480800` to `1798534800`.
 - Historic instant `GET /api/v1/query?query=up{job="kafka"}&time=1798534800`: value `1` for `instance="kafka-exporter:9308"`.
-- New instant scrape without `time` returned `0`, because the isolated Prometheus attempted to scrape production service names that are not resolvable on its isolated network. Historical archived data is usable; isolated scrape parity was not demonstrated, so status is PARTIAL.
+- New instant scrape without `time` returned `0`, because the isolated Prometheus attempted to scrape production service names that are not resolvable on its isolated network. Historical archived data is usable; isolated scrape parity was not demonstrated in that run, so status was PARTIAL.
+- Follow-up live-scrape validation on 2026-12-29 23:09–23:42 IST (17:39–17:42Z) made all five targets `UP` and proved fresh scrapes. See the next section. Status is now **PASS**.
 
 ### Grafana (PASS)
 
@@ -132,6 +135,45 @@ Temporary containers were named `marvel-restore-validate-<service>-20261229-1550
 - `GET http://127.0.0.1:8001/readyz`: `{"status":"ready","dependencies":{"redis":true,"qdrant":true,"opensearch":true,"ollama":true}}`.
 - `python scripts/smoke_test.py` passed: `/readyz`, ingestion trigger (`dataset_version=v-afa1c6a12089`, `queued_docs=276`), Qdrant 276 points, OpenSearch 276 docs, Lionel Atwill answer, cache miss then cache hit, Prometheus metrics, and 5 Jaeger traces. `typo_corrected=false` remains an unresolved product-level behavior.
 - No temporary restore containers remained; all isolated volumes were retained.
+
+## Prometheus isolated live-scrape validation (2026-12-29)
+
+Validation window: 2026-12-29 23:09–23:42 IST (2026-12-29T17:39–17:42Z).
+Result: **PASS** — a Prometheus instance started from `prometheus_data.tar.gz` performed fresh scrapes of all five configured jobs on an isolated network and kept historical data queryable.
+
+### Setup and isolation
+
+- Archive `prometheus_data.tar.gz` re-verified before extraction: 2,139,508 bytes, 35 entries, SHA-256 `44f4184bd49577d6ed893b1be6014613503b0218b53bf1e5d0afc08e30851ed4` (matches the table above).
+- Isolated network: `marvel-prom-restore-net-20261229-230913` (created for this test, removed after test).
+- Fresh isolated volume: `marvel-prom-restore-live-20261229-230913-prometheus` (created 2026-12-29T17:39:14Z; preserved after test). The archive was extracted into this volume only. The production volume `marvel-encyclopedia_prometheus_data` was not mounted, changed, or touched.
+- Temporary containers (all named `restore-prom-20261229-230913-*`, all removed after test):
+  - `-prometheus`: `prom/prometheus:v2.55.1`, restored volume mounted read-write at `/prometheus`, fresh temp config mounted read-only at `/etc/prometheus/prometheus.yml`, flags `--config.file=/etc/prometheus/prometheus.yml --enable-feature=exemplar-storage --storage.tsdb.path=/prometheus`, loopback-only `127.0.0.1:19091:9090`.
+  - `-rag-api`: `marvel-rag-api:dev` (network alias `marvel-rag-api`, no dependency connectivity to production) — target `marvel-rag-api:8000/metrics`.
+  - `-qdrant`: `qdrant/qdrant:v1.12.5` (alias `qdrant`, no volume) — target `qdrant:6333/metrics`.
+  - `-redis` + `-redis-exporter`: `redis:7.4-alpine` (alias `redis-test`, no volume) + `oliver006/redis_exporter:v1.66.0` (alias `redis-exporter`, `REDIS_ADDR=redis://redis-test:6379`) — target `redis-exporter:9121/metrics`.
+  - `-kafka` + `-kafka-exporter`: `apache/kafka:3.9.0` (alias `kafka-test`, ephemeral container-layer storage only, no volume) + `danielqsj/kafka-exporter:v1.8.0` (alias `kafka-exporter`, `--kafka.server=kafka-test:9092`) — target `kafka-exporter:9308/metrics`.
+  - `-otel`: `otel/opentelemetry-collector:0.114.0` (alias `otel-collector`) with a fresh copy of `infra/observability/otel-collector-config.yaml` — target `otel-collector:8888/metrics`.
+- Temporary Prometheus config was a fresh copy of `infra/observability/prometheus.yml` with the same five job names (`marvel-rag-api`, `qdrant`, `redis`, `kafka`, `otel-collector`) and targets resolvable only on the isolated network (`marvel-rag-api:8000`, `qdrant:6333`, `redis-exporter:9121`, `kafka-exporter:9308`, `otel-collector:8888`). Scrape interval `10s`.
+- No temporary container joined `marvel-encyclopedia_default` or any production network. After the test, the 12 production Compose containers were still only on `marvel-encyclopedia_default`; production Prometheus stayed running with its original mounts. No production data volume was used and no archive was modified.
+
+### Test results
+
+| Check | Timestamp (UTC) | Actual (sanitized) | Status |
+| --- | --- | --- | --- |
+| Restored TSDB/WAL startup | 17:40:40 | `WAL replay completed`, `TSDB started`, `Loading configuration file filename=/etc/prometheus/prometheus.yml`, `Server is ready to receive web requests.` | **PASS** |
+| `GET /-/ready` | 17:41:40 and 17:42:29 | HTTP `200` | **PASS** |
+| `/api/v1/targets` health | 17:41:40 and 17:42:24–27 | All 5 targets `up`: `marvel-rag-api` `http://marvel-rag-api:8000/metrics`, `qdrant` `http://qdrant:6333/metrics`, `redis` `http://redis-exporter:9121/metrics`, `kafka` `http://kafka-exporter:9308/metrics`, `otel-collector` `http://otel-collector:8888/metrics`; no `lastError`; scrape duration `0.0023`–`0.0204 s` | **PASS** |
+| Fresh instant `up` query | 17:41:40 | `status=success`; `up=1` for all 5 series: `marvel-rag-api`/`marvel-rag-api:8000`, `qdrant`/`qdrant:6333`, `redis`/`redis-exporter:9121`, `kafka`/`kafka-exporter:9308`, `otel-collector`/`otel-collector:8888` | **PASS** |
+| Consecutive fresh scrape cycles | 17:41:44–17:42:24 | `query_range(up, step=10s)` returned 5 fresh samples for each of the 5 jobs at `17:41:44`, `17:41:54`, `17:42:04`, `17:42:14`, `17:42:24` UTC (all value `1`); all timestamps are after restore startup at 17:40:40 | **PASS** |
+| Historical TSDB queryable | 17:41:40 | `query_range(up, 2026-12-28T00:00:00Z..2026-12-29T12:00:00Z, step=3600s)`: `status=success`, 5 series, 7 hourly samples each, value `1`; historical `marvel-rag-api` series keeps original `instance="rag-api:8000"`; `__name__` label count 295 | **PASS** |
+
+Harness notes: the first start attempts for the temporary Prometheus and OTel containers failed because Git Bash converted the `:/etc/...` mount paths; the containers were recreated with `MSYS2_ARG_CONV_EXCL='*'`. The Kafka exporter exited once before Kafka became ready and was started again after the broker was healthy. Neither issue involved production services. The temporary OTel collector logged `lookup jaeger: no such host` for its trace exporter because no Jaeger exists on the isolated network; its `/metrics` target still scraped `UP`.
+
+### Cleanup and preservation
+
+- Removed: the 8 temporary containers and the isolated network `marvel-prom-restore-net-20261229-230913`.
+- Preserved: isolated volume `marvel-prom-restore-live-20261229-230913-prometheus`, all earlier restore-validation volumes, and all backup archives (backup directory unchanged).
+- Production stack: all 12 services remained running, with only `marvel-encyclopedia_default` attached. Production Prometheus container and volume were not restarted, recreated, modified, or connected to the test network.
 
 ## Workstream 3 — Isolated API-level recovery validation (2026-12-29)
 
@@ -225,7 +267,7 @@ Recovery API environment (secrets redacted; no `.env` or credentials used):
 ### Remaining risks
 
 1. Host Ollama model storage (`%USERPROFILE%\.ollama\models`, ~16.3 GB) is still not backed up or independently restored; a host failure requires re-pulling `nomic-embed-text` and `qwen3.5:4b`.
-2. Prometheus isolated scrape parity remains PARTIAL (historical data verified, live isolated scraping not reproduced).
+2. Prometheus isolated scrape parity is validated (see [Prometheus isolated live-scrape validation](#prometheus-isolated-live-scrape-validation-2026-12-29)); the remaining limitation is that validation was not performed on a clean host.
 3. Obsolete empty `kafka_data.tar.gz` remains in the backup directory; use `kafka_data_persistent.tar.gz`.
 4. Backups remain on the same disk as production volumes; off-disk copies and scheduled consistent snapshots are still needed.
 5. Grafana admin credential rotation was confirmed by the operator on 2026-12-29; the replacement credential was not inspected or recorded. The `typo_corrected=false` product behavior remains open.

@@ -125,7 +125,7 @@ The operator ran the local stack and reported:
 - Rebuild the API and ingestor images with the Qdrant client pin and verify there is no client/server compatibility warning.
 - Recreate containers without deleting named volumes and verify `kafka-init` creates missing topics and safely leaves existing topics/data intact.
 - Smoke-test follow-up (operator-reported): `python -m py_compile .\\scripts\\smoke_test.py` passed, and `python .\\scripts\\smoke_test.py` completed successfully after adding a per-run unique query suffix to avoid stale Redis response-cache entries. The operator confirmed both commands passed. The test covers readiness, ingestion trigger, Qdrant/OpenSearch document counts, the Lionel Atwill answer, first-request cache miss followed by identical-request cache hit, Prometheus metrics, and Jaeger trace presence. The test output was not attached, so this remains operator-reported evidence rather than independently captured CI evidence. `typo_corrected=false` remains unresolved; the explicit typo-correction path is not proven.
-- Verify the smoke test works with its default API URL on the local machine.
+- Smoke test default API URL: operator cleared `RAG_API_URL` before execution, so the successful run used the script's default `http://localhost:8001`.
 - Verify restart persistence and perform an actual backup/restore test in a separate, explicitly selected test target. Do not reset or delete the operator's existing volumes.
 - Rotate the Grafana password that was previously exposed during troubleshooting; never commit the replacement.
 - Verify Ollama image/model compatibility, CI results, secret scanning, and the final Compose configuration.

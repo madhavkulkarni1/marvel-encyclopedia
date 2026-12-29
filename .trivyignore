@@ -1,0 +1,9 @@
+# Accepted infrastructure security exceptions — review by 2027-06-29.
+# These suppress only the listed Trivy misconfiguration rules; they do not fix the underlying controls.
+# AWS-0132: Terraform state bucket and application S3 bucket retain SSE-S3 (AES256).
+# Customer-managed KMS keys are deferred because the project has no approved AWS budget.
+AVD-AWS-0132 exp:2027-06-29
+
+# AWS-0039: EKS Kubernetes Secrets do not yet have a customer-managed KMS encryption configuration.
+# Defer until the required KMS cost and production secrets-handling design are approved.
+AVD-AWS-0039 exp:2027-06-29

@@ -12,7 +12,12 @@ from pydantic import ConfigDict, SkipValidation
 
 from app.common.config import Settings
 from app.common.models import QueryFilters
-from app.common.telemetry import RAG_TYPO_FALLBACKS, setup_telemetry
+from app.common.telemetry import (
+    RAG_EMBEDDING_DURATION,
+    RAG_TYPO_FALLBACKS,
+    RAG_TYPO_SUGGEST_DURATION,
+    setup_telemetry,
+)
 from app.rag.cache import RedisCache
 from app.rag.opensearch_store import OpenSearchStore
 from app.rag.qdrant_store import QdrantStore, RetrievalHit
@@ -90,9 +95,13 @@ class HybridMarvelRetriever(BaseRetriever):
         per_store_k = self.settings.retrieval_top_k_per_store
         typo_corrected = False
 
-        with tracer.start_as_current_span("rag.embed.ollama") as embed_span:
-            embed_span.set_attribute("model", self.settings.ollama_embed_model)
-            query_vector = await self._embed_query(query)
+        embed_started = time.perf_counter()
+        try:
+            with tracer.start_as_current_span("rag.embed.ollama") as embed_span:
+                embed_span.set_attribute("model", self.settings.ollama_embed_model)
+                query_vector = await self._embed_query(query)
+        finally:
+            RAG_EMBEDDING_DURATION.observe(time.perf_counter() - embed_started)
 
         async def _run_qdrant() -> list[RetrievalHit]:
             with tracer.start_as_current_span("rag.retrieve.qdrant") as span:
@@ -120,7 +129,11 @@ class HybridMarvelRetriever(BaseRetriever):
             top_os_score < self.settings.typo_fallback_os_score_threshold
             and top_qd_score < self.settings.typo_fallback_qdrant_score_threshold
         ):
-            suggestion = await asyncio.to_thread(self.opensearch.suggest_correction, query)
+            suggest_started = time.perf_counter()
+            try:
+                suggestion = await asyncio.to_thread(self.opensearch.suggest_correction, query)
+            finally:
+                RAG_TYPO_SUGGEST_DURATION.observe(time.perf_counter() - suggest_started)
             if suggestion:
                 typo_corrected = True
                 RAG_TYPO_FALLBACKS.inc()

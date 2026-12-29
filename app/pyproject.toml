@@ -6,6 +6,9 @@ build-backend = "setuptools.build_meta"
 packages = ["app", "app.api", "app.common", "app.ingest", "app.rag"]
 package-dir = {"app" = "."}
 
+[tool.setuptools.package-data]
+app = ["static/*.html"]
+
 [project]
 name = "marvel-encyclopedia-rag"
 version = "0.1.0"

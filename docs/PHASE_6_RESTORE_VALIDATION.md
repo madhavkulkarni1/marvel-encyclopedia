@@ -228,7 +228,7 @@ Recovery API environment (secrets redacted; no `.env` or credentials used):
 2. Prometheus isolated scrape parity remains PARTIAL (historical data verified, live isolated scraping not reproduced).
 3. Obsolete empty `kafka_data.tar.gz` remains in the backup directory; use `kafka_data_persistent.tar.gz`.
 4. Backups remain on the same disk as production volumes; off-disk copies and scheduled consistent snapshots are still needed.
-5. Grafana admin credential rotation and the `typo_corrected=false` product behavior remain open from earlier validation.
+5. Grafana admin credential rotation was confirmed by the operator on 2026-12-29; the replacement credential was not inspected or recorded. The `typo_corrected=false` product behavior remains open.
 
 ### Observed recovery time (API-level run)
 

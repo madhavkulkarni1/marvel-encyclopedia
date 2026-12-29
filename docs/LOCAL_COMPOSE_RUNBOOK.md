@@ -25,6 +25,11 @@ This runbook is the operator entry point for the cloud-neutral local deployment.
    The Compose-managed Ollama service is optional and uses the `local-ollama` profile. If using that profile, set `OLLAMA_BASE_URL=http://ollama:11434` for the API and ingestor and start it with `docker compose --profile local-ollama up -d`. Do not run both host and container Ollama endpoints unintentionally.
 
 6. Kafka topics are initialized automatically by the one-shot `kafka-init` service after the broker is healthy and before the API or ingestor starts. It creates `rag.csv.raw`, `rag.docs.normalized`, `rag.docs.indexed`, and `rag.dlq` if they do not already exist. It does not delete or recreate existing topics.
+7. Kafka broker data is stored in the named `kafka_data` volume. The Kafka service must set `KAFKA_LOG_DIRS=/var/lib/kafka/data`; do not rely on the image's default `/tmp/kafka-logs`, which is inside the container writable layer and is lost when the container is replaced. Verify the active setting with:
+   ```bash
+   docker compose exec kafka sh -c "grep -n '^log.dirs=' /opt/kafka/config/server.properties"
+   ```
+   Expected output includes `log.dirs=/var/lib/kafka/data`.
 
 ## Endpoints
 
@@ -80,13 +85,19 @@ done
 docker compose start
 ```
 
+Kafka backup is valid only when the broker's active `log.dirs` points to `/var/lib/kafka/data`. Verify this before taking the archive; otherwise the named volume may be empty while Kafka is writing to an ephemeral container path. A quick post-backup integrity check is:
+
+```bash
+tar -tzf backups/kafka_data.tar.gz >/dev/null
+```
+
 Keep the resulting archives outside the repository and preferably on a separate device. A backup on the same physical disk does not protect against disk failure. Store backups securely; they may contain indexed dataset content and operational data.
 
 If the Compose project name has been overridden, inspect the actual volume names with `docker volume ls` and update `full_volume` accordingly before running the backup.
 
 ## Restore
 
-Restore is destructive to the target volumes. Do this only after confirming the archive set and that the target is the intended local Compose project.
+Restore is destructive to the target volumes. Do this only after confirming the archive set and that the target is the intended local Compose project. Prefer restoring into newly created, isolated test volumes first; do not overwrite the only copy of live data during a restore test.
 
 1. Stop the stack: `docker compose down`.
 2. For each volume, inspect the exact volume name with `docker volume ls`.

@@ -115,9 +115,11 @@ async def test_hybrid_retriever_triggers_typo_fallback_on_weak_scores() -> None:
     )
     retriever._embed_query = AsyncMock(return_value=[0.1] * 768)  # type: ignore[method-assign]
 
-    docs, typo_corrected = await retriever.ahybrid_search("Captian Amreica")
+    docs, typo_corrected, corrected_query = await retriever.ahybrid_search_with_correction(
+        "Captian Amreica"
+    )
     assert typo_corrected is True
-    assert retriever.last_corrected_query == "Captain America"
+    assert corrected_query == "Captain America"
     assert os_stub.queries == ["Captian Amreica", "Captain America"]
     assert docs[0].metadata["doc_id"] == "cap-1944"
 
@@ -135,11 +137,53 @@ async def test_hybrid_retriever_skips_typo_fallback_when_retrieval_is_strong() -
     )
     retriever._embed_query = AsyncMock(return_value=[0.1] * 768)  # type: ignore[method-assign]
 
-    docs, typo_corrected = await retriever.ahybrid_search("Captain America")
+    docs, typo_corrected, corrected_query = await retriever.ahybrid_search_with_correction(
+        "Captain America"
+    )
     assert typo_corrected is False
-    assert retriever.last_corrected_query is None
+    assert corrected_query is None
     assert os_stub.queries == ["Captain America"]
     assert docs[0].metadata["doc_id"] == "cap-1944"
+
+
+class _ConcurrentCorrectionOpenSearch(_StubOpenSearch):
+    def search(self, query: str, filters: QueryFilters | None, top_k: int) -> list[RetrievalHit]:
+        self.queries.append(query)
+        score = 0.5 if query in {"Captian Amreica", "Zoki"} else 6.0
+        return [
+            RetrievalHit(
+                doc_id=query,
+                text=query,
+                metadata={"title": query, "year": 2000, "doc_type": "title_overview"},
+                score=score,
+                backend="opensearch",
+            )
+        ]
+
+    def suggest_correction(self, query: str) -> str | None:
+        return {"Captian Amreica": "Captain America", "Zoki": "Loki"}.get(query)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_searches_keep_typo_corrections_request_scoped() -> None:
+    import asyncio
+
+    retriever = HybridMarvelRetriever(
+        settings=Settings(),
+        qdrant=_StubQdrant(),  # type: ignore[arg-type]
+        opensearch=_ConcurrentCorrectionOpenSearch(),  # type: ignore[arg-type]
+        cache=_StubCache(),  # type: ignore[arg-type]
+        top_k=5,
+    )
+    retriever._embed_query = AsyncMock(return_value=[0.1] * 768)  # type: ignore[method-assign]
+
+    first, second = await asyncio.gather(
+        retriever.ahybrid_search_with_correction("Captian Amreica"),
+        retriever.ahybrid_search_with_correction("Zoki"),
+    )
+
+    assert first[1:] == (True, "Captain America")
+    assert second[1:] == (True, "Loki")
 
 
 class _SuggestClient:

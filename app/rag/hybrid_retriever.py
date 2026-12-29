@@ -59,8 +59,6 @@ class HybridMarvelRetriever(BaseRetriever):
     cache: SkipValidation[RedisCache]
     filters: QueryFilters | None = None
     top_k: int = 5
-    last_typo_corrected: bool = False
-    last_corrected_query: str | None = None
 
     async def _embed_query(self, query: str) -> list[float]:
         cached = await self.cache.get_embedding(query)
@@ -89,6 +87,17 @@ class HybridMarvelRetriever(BaseRetriever):
         filters: QueryFilters | None = None,
         top_k: int | None = None,
     ) -> tuple[list[Document], bool]:
+        """Compatibility wrapper returning documents and correction status."""
+        docs, corrected, _ = await self.ahybrid_search_with_correction(query, filters, top_k)
+        return docs, corrected
+
+    async def ahybrid_search_with_correction(
+        self,
+        query: str,
+        filters: QueryFilters | None = None,
+        top_k: int | None = None,
+    ) -> tuple[list[Document], bool, str | None]:
+        """Return retrieval results with request-scoped typo-correction metadata."""
         tracer = setup_telemetry(
             self.settings.otel_service_name, self.settings.otel_exporter_otlp_endpoint
         )
@@ -96,7 +105,7 @@ class HybridMarvelRetriever(BaseRetriever):
         final_k = top_k or self.top_k
         per_store_k = self.settings.retrieval_top_k_per_store
         typo_corrected = False
-        self.last_corrected_query = None
+        suggestion: str | None = None
 
         embed_started = time.perf_counter()
         try:
@@ -139,7 +148,6 @@ class HybridMarvelRetriever(BaseRetriever):
                 RAG_TYPO_SUGGEST_DURATION.observe(time.perf_counter() - suggest_started)
             if suggestion:
                 typo_corrected = True
-                self.last_corrected_query = suggestion
                 RAG_TYPO_FALLBACKS.inc()
                 os_hits = await _run_opensearch(suggestion)
 
@@ -161,17 +169,16 @@ class HybridMarvelRetriever(BaseRetriever):
             }
             docs.append(Document(page_content=hit.text, metadata=meta))
 
-        self.last_typo_corrected = typo_corrected
-        return docs, typo_corrected
+        return docs, typo_corrected, suggestion if typo_corrected else None
 
     def _get_relevant_documents(
         self, query: str, *, run_manager: CallbackManagerForRetrieverRun
     ) -> list[Document]:
-        docs, _ = asyncio.run(self.ahybrid_search(query))
+        docs, _, _ = asyncio.run(self.ahybrid_search_with_correction(query))
         return docs
 
     async def _aget_relevant_documents(
         self, query: str, *, run_manager: Any = None
     ) -> list[Document]:
-        docs, _ = await self.ahybrid_search(query)
+        docs, _, _ = await self.ahybrid_search_with_correction(query)
         return docs

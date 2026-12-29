@@ -23,6 +23,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH=/usr/local/bin:$PATH
 
+RUN groupadd --system --gid 10001 app && useradd --system --uid 10001 --gid app --home-dir /workspace --no-create-home app
+
 WORKDIR /workspace
 
 # Keep the librdkafka shared library if the installed Kafka client links to it.
@@ -31,6 +33,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /install/ /usr/local/
+
+USER 10001:10001
 
 FROM runtime AS api
 EXPOSE 8000

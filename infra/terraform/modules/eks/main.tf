@@ -38,12 +38,12 @@ resource "aws_eks_cluster" "this" {
   version  = var.kubernetes_version
 
   vpc_config {
-  subnet_ids              = var.private_subnet_ids
-  endpoint_private_access = true
-  endpoint_public_access  = var.cluster_endpoint_public_access
+    subnet_ids              = var.private_subnet_ids
+    endpoint_private_access = true
+    endpoint_public_access  = var.cluster_endpoint_public_access
 
-  public_access_cidrs = var.cluster_endpoint_public_access_cidrs
-}
+    public_access_cidrs = var.cluster_endpoint_public_access_cidrs
+  }
 
   enabled_cluster_log_types = [
     "api",
@@ -139,7 +139,7 @@ resource "aws_eks_node_group" "gpu" {
   cluster_name    = aws_eks_cluster.this.name
   node_group_name = "${var.cluster_name}-gpu"
   node_role_arn   = aws_iam_role.node.arn
-  subnet_ids = var.gpu_private_subnet_ids
+  subnet_ids      = var.gpu_private_subnet_ids
 
   instance_types = [var.gpu_instance_type]
   capacity_type  = "ON_DEMAND"

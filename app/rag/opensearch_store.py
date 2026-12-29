@@ -79,9 +79,13 @@ INDEX_DEFINITION: dict[str, Any] = {
 }
 
 
-def build_typo_tolerant_query(query: str, filters: QueryFilters | None = None) -> dict[str, Any]:
-    """Construct OpenSearch fuzzy + edge-ngram query with optional metadata filters."""
+def build_typo_tolerant_query(
+    query: str,
+    filters: QueryFilters | None = None,
+) -> dict[str, Any]:
+    """Construct focused fuzzy retrieval with optional metadata filters."""
     filter_clauses: list[dict[str, Any]] = []
+
     if filters:
         if filters.year is not None:
             filter_clauses.append({"term": {"year": filters.year}})
@@ -100,7 +104,7 @@ def build_typo_tolerant_query(query: str, filters: QueryFilters | None = None) -
                 {
                     "multi_match": {
                         "query": query,
-                        "fields": ["title^4", "characters^3", "actors^3", "plot^1.5", "document"],
+                        "fields": ["title^4", "characters^3"],
                         "type": "best_fields",
                         "fuzziness": "AUTO",
                         "prefix_length": 1,
@@ -110,7 +114,7 @@ def build_typo_tolerant_query(query: str, filters: QueryFilters | None = None) -
                 {
                     "multi_match": {
                         "query": query,
-                        "fields": ["title.ngram^2", "actors.ngram^2", "characters.ngram^2"],
+                        "fields": ["title.ngram^2", "characters.ngram^2"],
                         "type": "phrase_prefix",
                     }
                 },
@@ -127,6 +131,7 @@ class OpenSearchStore:
     def __init__(self, settings: Settings, client: OpenSearch | None = None) -> None:
         self.settings = settings
         self.index = settings.opensearch_index
+
         if client is not None:
             self.client = client
         else:
@@ -169,14 +174,20 @@ class OpenSearchStore:
         top_k: int = 15,
     ) -> list[RetrievalHit]:
         t0 = time.perf_counter()
+
         try:
-            body = {"size": top_k, "query": build_typo_tolerant_query(query, filters)}
+            body = {
+                "size": top_k,
+                "query": build_typo_tolerant_query(query, filters),
+            }
             resp = self.client.search(index=self.index, body=body)
+
             hits: list[RetrievalHit] = []
             for item in resp.get("hits", {}).get("hits", []):
                 src = dict(item.get("_source", {}))
                 doc_id = str(src.get("doc_id") or item.get("_id"))
                 text = str(src.pop("document", ""))
+
                 hits.append(
                     RetrievalHit(
                         doc_id=doc_id,
@@ -186,9 +197,12 @@ class OpenSearchStore:
                         backend="opensearch",
                     )
                 )
+
             return hits
         finally:
-            RAG_RETRIEVAL_DURATION.labels(backend="opensearch").observe(time.perf_counter() - t0)
+            RAG_RETRIEVAL_DURATION.labels(backend="opensearch").observe(
+                time.perf_counter() - t0
+            )
 
     def suggest_correction(self, query: str) -> str | None:
         """Use OpenSearch phrase suggester as fallback when fuzzy hits are weak."""
@@ -201,18 +215,26 @@ class OpenSearchStore:
                         "field": "document",
                         "size": 1,
                         "gram_size": 2,
-                        "direct_generator": [{"field": "document", "suggest_mode": "always"}],
+                        "direct_generator": [
+                            {"field": "document", "suggest_mode": "always"}
+                        ],
                     }
                 },
             },
         }
+
         try:
             resp = self.client.search(index=self.index, body=body)
-            options = resp.get("suggest", {}).get("title_phrase", [{}])[0].get("options", [])
+            options = resp.get("suggest", {}).get("title_phrase", [{}])[0].get(
+                "options", []
+            )
+
             if options:
                 suggestion = str(options[0].get("text", "")).strip()
                 if suggestion and suggestion.lower() != query.lower():
                     return suggestion
+
         except Exception:
             return None
+
         return None

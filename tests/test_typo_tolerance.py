@@ -11,15 +11,22 @@ from app.rag.opensearch_store import build_typo_tolerant_query
 from app.rag.qdrant_store import RetrievalHit
 
 
-def test_build_typo_tolerant_query_includes_fuzzy_ngram_and_filters() -> None:
+def test_build_typo_tolerant_query_uses_focused_fields_and_filters() -> None:
     q = build_typo_tolerant_query(
         "Captian Amreica",
         filters=QueryFilters(year=1944, is_mcu_canon=False),
     )
+
     should = q["bool"]["should"]
-    assert should[0]["multi_match"]["fuzziness"] == "AUTO"
-    assert should[0]["multi_match"]["prefix_length"] == 1
-    assert should[1]["multi_match"]["type"] == "phrase_prefix"
+    fuzzy = should[0]["multi_match"]
+    prefix = should[1]["multi_match"]
+
+    assert fuzzy["fuzziness"] == "AUTO"
+    assert fuzzy["prefix_length"] == 1
+    assert fuzzy["fields"] == ["title^4", "characters^3"]
+    assert prefix["type"] == "phrase_prefix"
+    assert prefix["fields"] == ["title.ngram^2", "characters.ngram^2"]
+
     assert {"term": {"year": 1944}} in q["bool"]["filter"]
     assert {"term": {"is_mcu_canon": False}} in q["bool"]["filter"]
 

@@ -15,6 +15,7 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 from app.common.config import Settings, get_settings
 from app.common.models import (
     DatasetCompleteEvent,
+    DatasetStartEvent,
     DeadLetterEvent,
     IndexedDocEvent,
     NormalizedDocEvent,
@@ -165,7 +166,10 @@ class IngestionConsumer:
                 parent_ctx = extract_trace_context(msg.headers())
                 try:
                     payload = json.loads(raw_str)
-                    if payload.get("event_type") == "dataset_complete":
+                    if payload.get("event_type") == "dataset_start":
+                        start = DatasetStartEvent.model_validate(payload)
+                        await self.cache.begin_dataset_ingestion(start.dataset_version)
+                    elif payload.get("event_type") == "dataset_complete":
                         completion = DatasetCompleteEvent.model_validate(payload)
                         await self._complete_dataset(completion)
                     else:

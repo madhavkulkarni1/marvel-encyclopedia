@@ -1,0 +1,20 @@
+﻿aws_region              = "ap-south-1"
+project_name            = "marvel-rag"
+environment             = "dev"
+vpc_cidr                = "10.0.0.0/16"
+availability_zones      = ["ap-south-1a", "ap-south-1b", "ap-south-1c"]
+eks_cluster_name        = "marvel-rag-dev"
+kubernetes_version      = "1.37"
+
+cpu_instance_types      = ["m6i.large"]
+cpu_min_size            = 1
+cpu_desired_size        = 2
+cpu_max_size            = 3
+
+enable_gpu_node_group   = false
+gpu_instance_types      = ["g5.xlarge"]
+gpu_min_size            = 0
+gpu_desired_size        = 0
+gpu_max_size            = 1
+
+single_nat_gateway      = true

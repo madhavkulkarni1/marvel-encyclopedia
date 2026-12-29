@@ -52,6 +52,9 @@ class RedisCache:
         # Activation is a correctness boundary: Redis failures must propagate.
         await self.client.set(_DATASET_VERSION_KEY, version)
 
+    async def begin_dataset_ingestion(self, version: str) -> None:
+        await self.client.delete(f"ingest:{version}:indexed", f"ingest:{version}:failed")
+
     async def record_dataset_document(self, version: str, doc_id: str) -> None:
         await self.client.sadd(f"ingest:{version}:indexed", doc_id)
 

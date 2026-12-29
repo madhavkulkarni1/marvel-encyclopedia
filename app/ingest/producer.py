@@ -56,8 +56,22 @@ def publish_dataset(settings: Settings | None = None) -> tuple[str, int]:
             on_delivery=on_delivery,
         )
 
-        # All batch records share one partition so the completion marker cannot
-        # overtake a document event, even if the topic later gains partitions.
+        # All batch records share one partition so lifecycle markers cannot
+        # overtake document events, even if the topic later gains partitions.
+        start_event = {
+            "event_type": "dataset_start",
+            "dataset_version": version,
+            "doc_count": len(docs),
+        }
+        producer.produce(
+            topic=cfg.kafka_topic_normalized,
+            partition=0,
+            key=f"start:{version}".encode("utf-8"),
+            value=json.dumps(start_event).encode("utf-8"),
+            headers=headers,
+            on_delivery=on_delivery,
+        )
+
         for doc in docs:
             producer.produce(
                 topic=cfg.kafka_topic_normalized,

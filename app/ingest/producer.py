@@ -17,13 +17,8 @@ from app.ingest.csv_loader import (
 logger = logging.getLogger(__name__)
 
 
-def _delivery_cb(err: object, msg: object) -> None:
-    if err is not None:
-        logger.error("Kafka delivery failed: %s", err)
-
-
 def publish_dataset(settings: Settings | None = None) -> tuple[str, int]:
-    """Load root Marvel CSVs, emit raw manifest, and publish normalized docs to Kafka."""
+    """Publish one ordered dataset batch followed by its completion marker."""
     cfg = settings or get_settings()
     tracer = setup_telemetry("marvel-rag-producer", cfg.otel_exporter_otlp_endpoint)
 
@@ -36,6 +31,13 @@ def publish_dataset(settings: Settings | None = None) -> tuple[str, int]:
         )
         span.set_attribute("dataset.version", version)
         span.set_attribute("dataset.doc_count", len(docs))
+
+        delivery_errors: list[str] = []
+
+        def on_delivery(err: object, msg: object) -> None:
+            if err is not None:
+                delivery_errors.append(str(err))
+                logger.error("Kafka delivery failed: %s", err)
 
         producer = Producer({"bootstrap.servers": cfg.kafka_bootstrap_servers})
         headers = inject_trace_headers()
@@ -51,24 +53,46 @@ def publish_dataset(settings: Settings | None = None) -> tuple[str, int]:
             key=version.encode("utf-8"),
             value=json.dumps(manifest).encode("utf-8"),
             headers=headers,
-            on_delivery=_delivery_cb,
+            on_delivery=on_delivery,
         )
 
+        # All batch records share one partition so the completion marker cannot
+        # overtake a document event, even if the topic later gains partitions.
         for doc in docs:
             producer.produce(
                 topic=cfg.kafka_topic_normalized,
+                partition=0,
                 key=doc.doc_id.encode("utf-8"),
                 value=doc.model_dump_json().encode("utf-8"),
                 headers=headers,
-                on_delivery=_delivery_cb,
+                on_delivery=on_delivery,
             )
             producer.poll(0)
+
+        completion = {
+            "event_type": "dataset_complete",
+            "dataset_version": version,
+            "doc_count": len(docs),
+        }
+        producer.produce(
+            topic=cfg.kafka_topic_normalized,
+            partition=0,
+            key=f"complete:{version}".encode("utf-8"),
+            value=json.dumps(completion).encode("utf-8"),
+            headers=headers,
+            on_delivery=on_delivery,
+        )
 
         remaining = producer.flush(timeout=30.0)
         if remaining > 0:
             raise RuntimeError(f"Kafka flush timed out with {remaining} undelivered messages")
+        if delivery_errors:
+            raise RuntimeError(
+                f"Kafka reported {len(delivery_errors)} delivery failure(s): "
+                + "; ".join(delivery_errors[:5])
+            )
 
-        logger.info("Published %d documents for dataset %s", len(docs), version)
+        logger.info("Published %d documents and completion marker for dataset %s", len(docs), version)
         return version, len(docs)
 
 

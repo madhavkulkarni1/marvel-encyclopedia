@@ -60,6 +60,7 @@ class HybridMarvelRetriever(BaseRetriever):
     filters: QueryFilters | None = None
     top_k: int = 5
     last_typo_corrected: bool = False
+    last_corrected_query: str | None = None
 
     async def _embed_query(self, query: str) -> list[float]:
         cached = await self.cache.get_embedding(query)
@@ -95,6 +96,7 @@ class HybridMarvelRetriever(BaseRetriever):
         final_k = top_k or self.top_k
         per_store_k = self.settings.retrieval_top_k_per_store
         typo_corrected = False
+        self.last_corrected_query = None
 
         embed_started = time.perf_counter()
         try:
@@ -137,6 +139,7 @@ class HybridMarvelRetriever(BaseRetriever):
                 RAG_TYPO_SUGGEST_DURATION.observe(time.perf_counter() - suggest_started)
             if suggestion:
                 typo_corrected = True
+                self.last_corrected_query = suggestion
                 RAG_TYPO_FALLBACKS.inc()
                 os_hits = await _run_opensearch(suggestion)
 

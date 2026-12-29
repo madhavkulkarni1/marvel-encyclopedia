@@ -64,3 +64,11 @@ No production containers, images, or Docker volumes were stopped, restarted, rec
 
 - Added: `app/common/security.py`, `.github/workflows/security.yml`, `docs/SECURITY_AUDIT.md`, `tests/security_helpers.py`, `tests/test_prompt_injection.py`, `tests/test_injection_and_validation.py`, `tests/test_api_security.py`, `tests/test_ingestion_security.py`.
 - Modified: `app/api/main.py`, `app/common/config.py`, `app/common/models.py`, `app/common/telemetry.py`, `app/rag/chain.py`, `app/rag/cache.py`, `app/rag/opensearch_store.py`, `app/rag/qdrant_store.py`, `app/ingest/csv_loader.py`, `app/ingest/consumer.py`, `app/Dockerfile`, `app/pyproject.toml`, `docker-compose.yml`, `.env.example`, `scripts/smoke_test.py`, `docs/LOCAL_COMPOSE_RUNBOOK.md`.
+
+## Post-audit verification update (2026-12-29, commit 6b735fa)
+
+This addendum records verification performed after the audit above. The audit matrix remains the record of that audit run.
+
+- GitHub Actions workflow "Local security regression checks" ran on GitHub Actions for commit `6b735fa` and completed with `success` on both `push` and `pull_request` events. All `app-security` job steps (ruff, mypy, bandit, `pip-audit`, pytest) succeeded. This changes row 22 from NOT TESTED to PASS for that commit and supersedes the CI part of blocker B5.
+- The API and ingestor images were rebuilt/recreated on the hardened configuration and verified at runtime. Both running containers use `read_only: true`, `no-new-privileges:true`, and `cap_drop: ALL`, and run as UID/GID `10001:10001`; the current API and ingestor images no longer contain `orjson`. This supersedes the "not rebuilt" statements in rows 17 and 18 and the runtime-hardening part of blocker B5 for these images.
+- The rebuilt images were not rescanned for base-image CVEs or Python dependency advisories in this update. Blockers B1–B4 and B6 remain as documented. Grafana password rotation is not confirmed by the operator, and GitHub secret scanning alerts could not be checked without authentication (HTTP 401).

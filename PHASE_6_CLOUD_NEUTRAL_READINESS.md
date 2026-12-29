@@ -147,16 +147,27 @@ Executed 2026-12-29 16:08–16:45 IST on a dedicated network `marvel-api-recover
 
 All 8 checks passed (see [docs/PHASE_6_RESTORE_VALIDATION.md](docs/PHASE_6_RESTORE_VALIDATION.md)): API startup and `/readyz` all-ready; existing `Fantastic Four (2005)` document retrieval from both Qdrant and OpenSearch; vector and search retrieval via application stores; grounded RAG answer `Lionel Atwill` citing recovered `Captain America (1944)` cast roster `9b187906cb32cae147a554cacccf0735` (`source=qdrant,opensearch`); isolated Redis cache hit on repeat (`8503.91 ms` -> `2.04 ms`); and 503 degraded / 200 ready dependency failure isolation. Production service names did not resolve inside the recovery API container. Host Ollama models were available as an external dependency; independent recovery of host Ollama model storage remains untested.
 
+### Reconciliation validation evidence (2026-12-29)
+
+These results do not demonstrate full host-loss recovery: Prometheus isolated live-scrape parity remains PARTIAL, host Ollama model storage is NOT TESTED and is outside the Docker volume backup, and no restore was performed onto a clean host.
+
+- **Qdrant compatibility — PASS.** Compose Qdrant server reports `1.12.5`. The `marvel-rag-api:dev` and rebuilt `marvel-rag-ingestor:dev` images include `qdrant-client 1.13.3`, and the running API and ingestor containers use those images. API and ingestor logs after the smoke query contained no client/server compatibility warning. The local dev `.venv` had a stale `qdrant-client 1.21.0`; it was aligned to the pinned `1.13.3` and pytest then passed with no version warning.
+- **Kafka initialization and persistence — PASS.** `kafka-init` re-run on the existing broker exited 0 and did not change topic IDs or offsets. The `kafka` container was force-recreated without touching `marvel-encyclopedia_kafka_data` (volume creation timestamp unchanged); it became healthy with the same `cluster.id=MkU3OEVBNTcwNTJENDM2Qk` and `directory.id=4nIrGSJyjzIgIZvOZAu8oQ`. `KAFKA_LOG_DIRS` and the active `log.dirs` are `/var/lib/kafka/data`. Before and after recreation, `rag.csv.raw:0:9`, `rag.dlq:0:0`, `rag.docs.indexed:0:2484`, `rag.docs.normalized:0:2484`, and `__consumer_offsets:4:2492` were unchanged, and all four application topics kept their TopicIds.
+- **Backup archives (read-only check) — PASS.** SHA-256 hashes of all archives in `$env:USERPROFILE\marvel-encyclopedia-backups` match `docs/PHASE_6_RESTORE_VALIDATION.md`. `kafka_data_persistent.tar.gz` is intact (1,961,580 bytes, 345 entries, includes `meta.properties`). The obsolete empty `kafka_data.tar.gz` (93 bytes) and `ollama_data.tar.gz` (87 bytes) remain untouched and must not be used.
+- **Clean-checkout smoke test — PASS (default API URL).** With `RAG_API_URL` unset, the script defaulted to `http://localhost:8001` and exited 0. Evidence: `/readyz` all ready; ingestion queued 276 docs (`dataset_version=v-afa1c6a12089`); Qdrant 276 points and OpenSearch 276 docs; the answer named Lionel Atwill as Cyrus Maldor in *Captain America* (1944); 5 citations with title, year, doc type, and source; repeat query `cache_hit=True` in `1.94 ms`; Prometheus metrics verified; Jaeger returned 5 traces. The run reported `typo_corrected=False`; explicit typo correction is not validated.
+- **Local checks — PASS.** `docker compose config --quiet` exit 0; `ruff check --config app/pyproject.toml app tests` passed; `mypy --config-file app/pyproject.toml app` passed (18 files); `bandit -q -r app` exit 0; `pytest -c app/pyproject.toml -q` 61 passed. The rebuilt ingestor image removes `orjson`, runs as UID/GID `10001`, and has `read_only`, `cap_drop: ALL`, and `no-new-privileges:true`, matching the API container.
+- **CI and security — PARTIAL.** GitHub Actions workflow "Local security regression checks" completed with `success` for commit `6b735fa` on both `push` and `pull_request` events (job `app-security`, all steps including lint, type check, bandit, pip-audit, and pytest succeeded). `.env.example` contains blank placeholders for both secrets; Compose requires `GRAFANA_ADMIN_PASSWORD` and `RAG_ADMIN_TOKEN`. GitHub secret scanning alerts could not be read from the API without authentication (HTTP 401), so secret-scanning status is not verified; a local pattern scan of tracked files found only synthetic test-fixture values such as `AKIA1234567890ABCDEF`.
+
 ### Remaining validation before Phase 6 completion
 
 - Add and test a host-Ollama model backup/recovery procedure for `%USERPROFILE%\.ollama\models` (or explicit re-pull of `nomic-embed-text` and `qwen3.5:4b`) so API recovery does not depend on an unbacked host installation.
-- Replace the obsolete empty `kafka_data.tar.gz` with `kafka_data_persistent.tar.gz` in documentation/operator workflows and avoid reusing the empty archive.
-- Add and test a host-Ollama model backup/recovery procedure for `%USERPROFILE%\.ollama\models` (or explicit re-pull of `nomic-embed-text` and `qwen3.5:4b`).
-- Rebuild the API and ingestor images with the Qdrant client pin and verify there is no client/server compatibility warning.
-- Verify the smoke test on a clean checkout with its default API URL and capture the full output as reproducible evidence.
+- The obsolete empty `kafka_data.tar.gz` (93 bytes) remains in the backup directory and must not be used; documentation and operator workflows reference `kafka_data_persistent.tar.gz`.
+- Prometheus isolated live-scrape parity remains PARTIAL; only historical TSDB/WAL data was verified.
+- Verify secret scanning through an authenticated GitHub check or enable secret scanning for the repository; the unauthenticated API check returned HTTP 401.
+- Verify Ollama image/model compatibility; the optional `ollama` Compose profile was not started, and local validation uses host Ollama.
 - The explicit typo-correction path remains unproven because `typo_corrected=false` was observed.
-- Rotate the Grafana password that was previously exposed during troubleshooting; never commit the replacement.
-- Verify Ollama image/model compatibility, CI results, secret scanning, and the final Compose configuration.
+- Confirm with the operator that the Grafana admin password was rotated after the earlier exposure; rotation is not confirmed. Never commit the replacement.
+- Off-disk backup copies and scheduled consistent snapshots remain open.
 - Confirm minimum host resource guidance and whether service profiles are needed for a constrained local machine.
 - Set `GRAFANA_HOST_PORT=3002` in the local `.env` when port `3001` is occupied; the Compose file supports this override.
 

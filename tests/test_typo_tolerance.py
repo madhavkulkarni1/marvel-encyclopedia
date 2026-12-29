@@ -115,9 +115,11 @@ async def test_hybrid_retriever_triggers_typo_fallback_on_weak_scores() -> None:
     )
     retriever._embed_query = AsyncMock(return_value=[0.1] * 768)  # type: ignore[method-assign]
 
-    docs, typo_corrected = await retriever.ahybrid_search("Captian Amreica")
+    docs, typo_corrected, corrected_query = await retriever.ahybrid_search_with_correction(
+        "Captian Amreica"
+    )
     assert typo_corrected is True
-    assert retriever.last_corrected_query == "Captain America"
+    assert corrected_query == "Captain America"
     assert os_stub.queries == ["Captian Amreica", "Captain America"]
     assert docs[0].metadata["doc_id"] == "cap-1944"
 
@@ -135,9 +137,11 @@ async def test_hybrid_retriever_skips_typo_fallback_when_retrieval_is_strong() -
     )
     retriever._embed_query = AsyncMock(return_value=[0.1] * 768)  # type: ignore[method-assign]
 
-    docs, typo_corrected = await retriever.ahybrid_search("Captain America")
+    docs, typo_corrected, corrected_query = await retriever.ahybrid_search_with_correction(
+        "Captain America"
+    )
     assert typo_corrected is False
-    assert retriever.last_corrected_query is None
+    assert corrected_query is None
     assert os_stub.queries == ["Captain America"]
     assert docs[0].metadata["doc_id"] == "cap-1944"
 

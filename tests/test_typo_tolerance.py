@@ -36,7 +36,11 @@ class _StubCache:
 
 class _StubQdrant:
     def search(
-        self, vector: list[float], filters: QueryFilters | None, top_k: int
+        self,
+        vector: list[float],
+        filters: QueryFilters | None,
+        top_k: int,
+        dataset_version: str | None = None,
     ) -> list[RetrievalHit]:
         return [
             RetrievalHit(

@@ -20,6 +20,21 @@ RAG_REQUEST_DURATION = Histogram(
     labelnames=("endpoint", "cache_hit"),
     buckets=(0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0),
 )
+RAG_EMBEDDING_DURATION = Histogram(
+    "rag_embedding_duration_seconds",
+    "Query embedding generation duration in seconds",
+    buckets=(0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0),
+)
+RAG_TYPO_SUGGEST_DURATION = Histogram(
+    "rag_typo_suggest_duration_seconds",
+    "OpenSearch phrase suggestion duration in seconds",
+    buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0),
+)
+RAG_LLM_GENERATION_DURATION = Histogram(
+    "rag_llm_generation_duration_seconds",
+    "Full Ollama answer generation duration in seconds",
+    buckets=(0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0),
+)
 RAG_RETRIEVAL_DURATION = Histogram(
     "rag_retrieval_duration_seconds",
     "Retrieval backend query duration in seconds",

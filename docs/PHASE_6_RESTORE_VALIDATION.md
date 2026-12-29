@@ -110,7 +110,7 @@ Initial TSDB restore check (2026-12-29 15:30 IST) was **PARTIAL**: historical da
 - `GET /api/v1/query_range?query=up&start=2026-12-28T00:00:00Z&end=2026-12-29T12:00:00Z&step=3600s`: `success`, 5 series (`kafka`, `otel-collector`, `qdrant`, etc.), 7 hourly samples each from `1798480800` to `1798534800`.
 - Historic instant `GET /api/v1/query?query=up{job="kafka"}&time=1798534800`: value `1` for `instance="kafka-exporter:9308"`.
 - New instant scrape without `time` returned `0`, because the isolated Prometheus attempted to scrape production service names that are not resolvable on its isolated network. Historical archived data is usable; isolated scrape parity was not demonstrated in that run, so status was PARTIAL.
-- Follow-up live-scrape validation on 2026-12-29 23:09–23:42 IST (17:39–17:42Z) made all five targets `UP` and proved fresh scrapes. See the next section. Status is now **PASS**.
+- Follow-up live-scrape validation on 2026-12-29 23:09–23:42 IST (17:39–18:12Z) made all five targets `UP` and proved fresh scrapes. See the next section. Status is now **PASS**.
 
 ### Grafana (PASS)
 

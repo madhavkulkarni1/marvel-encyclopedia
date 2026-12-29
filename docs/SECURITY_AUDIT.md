@@ -58,7 +58,7 @@ No production containers, images, or Docker volumes were stopped, restarted, rec
 - **B3 — Rate limiter fail-open:** On Redis failure, `check_rate_limit` allows requests to preserve availability. A stricter deployment should fail closed for the ingestion trigger or use a local token bucket.
 - **B4 — Heuristic vs. adaptive LLM attacks:** Prompt-injection signal detection is heuristic telemetry plus a strict structural trust boundary and output/citation checks. It has **not** been validated against a live Ollama model with adaptive red-team prompts; run a live evaluation before treating the LLM layer as fully hardened.
 - **B5 — Runtime hardening and CI not exercised here:** The non-root/read-only image and the GitHub Actions workflow are implemented but NOT TESTED because production images/containers were not rebuilt and CI was not run on GitHub.
-- **B6 — Operational secrets:** Rotate `GRAFANA_ADMIN_PASSWORD` and generate a unique high-entropy `RAG_ADMIN_TOKEN` in `.env` before the next deployment. No existing secrets were read, printed, or changed in this audit.
+- **B6 — Operational secrets:** The operator confirmed on 2026-12-29 that the previously exposed Grafana admin password was rotated; the replacement was not inspected or recorded. Ensure `RAG_ADMIN_TOKEN` is unique and high-entropy in the local `.env` before deployment. No credentials were read or printed during this documentation update.
 
 ## Files changed
 

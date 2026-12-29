@@ -138,6 +138,18 @@ def _record_untrusted_signals(surface: str, texts: list[str]) -> None:
         RAG_INJECTION_SIGNALS.labels(surface=surface).inc(signals)
 
 
+def _generation_question(query: str, corrected_query: str | None) -> str:
+    """Tell the model when retrieval applied a likely typo correction."""
+    if not corrected_query:
+        return sanitize_untrusted_text(query, MAX_QUERY_CHARS)
+    correction_note = (
+        f'The user typed "{query}". Retrieval identified "{corrected_query}" '
+        "as the likely intended term. Answer about the corrected term and briefly "
+        "state that you interpreted the original spelling as a typo."
+    )
+    return sanitize_untrusted_text(correction_note, MAX_QUERY_CHARS)
+
+
 class MarvelRAGService:
     """Orchestrates Redis caching, Hybrid RRF retrieval, and qwen3.5:4b generation."""
 
@@ -258,7 +270,9 @@ class MarvelRAGService:
                     chain.ainvoke(
                         {
                             "context": context_str,
-                            "question": sanitize_untrusted_text(req.query, MAX_QUERY_CHARS),
+                            "question": _generation_question(
+                                req.query, getattr(self.retriever, "last_corrected_query", None)
+                            ),
                         },
                         config={"callbacks": [cb]},
                     ),
@@ -327,7 +341,9 @@ class MarvelRAGService:
                 stream = chain.astream(
                     {
                         "context": context_str,
-                        "question": sanitize_untrusted_text(req.query, MAX_QUERY_CHARS),
+                        "question": _generation_question(
+                            req.query, getattr(self.retriever, "last_corrected_query", None)
+                        ),
                     },
                     config={"callbacks": [cb]},
                 )

@@ -220,7 +220,9 @@ class OpenSearchStore:
                         "field": "document",
                         "size": 1,
                         "gram_size": 2,
-                        "direct_generator": [{"field": "document", "suggest_mode": "always"}],
+                        "direct_generator": [
+                            {"field": "document", "suggest_mode": "always", "prefix_length": 0}
+                        ],
                     }
                 },
             },

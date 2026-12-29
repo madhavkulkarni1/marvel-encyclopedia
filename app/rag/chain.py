@@ -258,7 +258,7 @@ class MarvelRAGService:
 
         _record_untrusted_signals("retrieved_documents", [d.page_content for d in docs])
         context_str = format_context(docs)
-        logger.info(
+        logger.warning(
             "RAG prompt context: docs=%d chars=%d", len(docs), len(context_str)
         )
         citations = docs_to_citations(docs)

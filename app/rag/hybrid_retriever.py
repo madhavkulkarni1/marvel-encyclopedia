@@ -105,6 +105,7 @@ class HybridMarvelRetriever(BaseRetriever):
         final_k = top_k or self.top_k
         per_store_k = self.settings.retrieval_top_k_per_store
         typo_corrected = False
+        suggestion: str | None = None
 
         embed_started = time.perf_counter()
         try:

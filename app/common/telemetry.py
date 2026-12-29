@@ -49,6 +49,16 @@ RAG_EMPTY_CONTEXT = Counter(
     "rag_empty_context_total",
     "Queries that returned zero fused documents",
 )
+RAG_SECURITY_BLOCKS = Counter(
+    "rag_security_blocks_total",
+    "Outputs or requests rejected by security guardrails",
+    labelnames=("reason",),
+)
+RAG_INJECTION_SIGNALS = Counter(
+    "rag_injection_signals_total",
+    "Untrusted inputs carrying heuristic prompt-injection signals",
+    labelnames=("surface",),
+)
 INGEST_DOCS_PROCESSED = Counter(
     "rag_ingest_docs_total",
     "Documents processed by Kafka ingestion consumer",

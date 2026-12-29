@@ -13,6 +13,7 @@ API_URL = os.getenv("RAG_API_URL", "http://localhost:8001")
 QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
 OPENSEARCH_URL = os.getenv("OPENSEARCH_URL", "http://localhost:9200")
 JAEGER_URL = os.getenv("JAEGER_URL", "http://localhost:16686")
+RAG_ADMIN_TOKEN = os.getenv("RAG_ADMIN_TOKEN", "")
 
 
 def wait_ready(client: httpx.Client, timeout_sec: int = 90) -> None:
@@ -50,7 +51,13 @@ def main() -> int:
         wait_ready(client)
 
         print("[STEP] Triggering CSV ingestion via Kafka...")
-        trig = client.post(f"{API_URL}/api/v1/ingest/trigger", json={"source": "local_csv"})
+        if not RAG_ADMIN_TOKEN:
+            raise RuntimeError("Set RAG_ADMIN_TOKEN in the environment before running the smoke test.")
+        trig = client.post(
+            f"{API_URL}/api/v1/ingest/trigger",
+            json={"source": "local_csv"},
+            headers={"X-Admin-Token": RAG_ADMIN_TOKEN},
+        )
         trig.raise_for_status()
         trig_data = trig.json()
         print("[OK] Triggered:", trig_data)

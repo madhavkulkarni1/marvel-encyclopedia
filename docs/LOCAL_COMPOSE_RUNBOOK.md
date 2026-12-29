@@ -9,7 +9,7 @@ This runbook is the operator entry point for the cloud-neutral local deployment.
    cp .env.example .env
    ```
    On PowerShell: `Copy-Item .env.example .env`.
-2. Set `GRAFANA_ADMIN_PASSWORD` in `.env` to a unique, strong password. Compose refuses to start Grafana if it is empty.
+2. Set `GRAFANA_ADMIN_PASSWORD` and `RAG_ADMIN_TOKEN` in `.env` to unique, strong values. Compose refuses to start Grafana or the RAG API if either is empty. `RAG_ADMIN_TOKEN` is the shared secret required by `POST /api/v1/ingest/trigger` via the `X-Admin-Token` header; the ingestion endpoint is disabled when no token is configured.
 3. Keep `HOST_BIND_IP=127.0.0.1`. This binds published ports to the local machine only.
 4. Start the stack:
    ```bash
@@ -63,7 +63,7 @@ Run the end-to-end smoke test from the repository root after the stack is ready:
 python scripts/smoke_test.py
 ```
 
-The script defaults to the Compose-published API port `http://localhost:8001`. Override it with `RAG_API_URL` only when using a different host port. The test triggers CSV ingestion and performs a live LLM query, so it is not a read-only check and may incur local compute time.
+The script defaults to the Compose-published API port `http://localhost:8001` and sends `X-Admin-Token: $RAG_ADMIN_TOKEN` when triggering ingestion. Export `RAG_ADMIN_TOKEN` from `.env` (for example, set it in the shell or use an env-file loader) before running it. Override the target with `RAG_API_URL` only when using a different host port. The test triggers CSV ingestion and performs a live LLM query, so it is not a read-only check and may incur local compute time.
 
 Use `docker compose down` to stop and remove containers and the default network. It preserves named volumes. **Never add `-v` to routine shutdown commands**; `docker compose down -v` deletes persisted data.
 

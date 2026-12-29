@@ -4,7 +4,6 @@ import asyncio
 import json
 import logging
 import signal
-from collections import defaultdict
 from typing import Any
 
 import httpx
@@ -48,8 +47,6 @@ class IngestionConsumer:
             timeout=settings.ollama_timeout_sec,
         )
         self._running = True
-        self._failed_versions: set[str] = set()
-        self._processed_counts: dict[str, int] = defaultdict(int)
 
     def stop(self) -> None:
         self._running = False
@@ -99,12 +96,12 @@ class IngestionConsumer:
                 headers=inject_trace_headers(),
             )
             self.producer.poll(0)
-            self._processed_counts[event.dataset_version] += 1
+            await self.cache.record_dataset_document(event.dataset_version, event.doc_id)
             INGEST_DOCS_PROCESSED.labels(status="success").inc()
 
     async def _complete_dataset(self, event: DatasetCompleteEvent) -> None:
-        processed = self._processed_counts.get(event.dataset_version, 0)
-        if event.dataset_version in self._failed_versions:
+        processed, failed = await self.cache.get_dataset_progress(event.dataset_version)
+        if failed:
             raise RuntimeError(
                 f"Dataset {event.dataset_version} has failed document(s); "
                 "active dataset version was not changed"
@@ -116,7 +113,6 @@ class IngestionConsumer:
             )
 
         await self.cache.set_dataset_version(event.dataset_version)
-        self._processed_counts.pop(event.dataset_version, None)
         logger.info(
             "Activated dataset %s after indexing all %d documents",
             event.dataset_version,
@@ -177,7 +173,7 @@ class IngestionConsumer:
                         try:
                             await self._process_event(event, parent_ctx)
                         except Exception:
-                            self._failed_versions.add(event.dataset_version)
+                            await self.cache.mark_dataset_failed(event.dataset_version)
                             raise
                 except Exception as exc:
                     logger.exception("Failed processing ingestion event; routing to DLQ: %s", exc)

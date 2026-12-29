@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import signal
+from collections import defaultdict
 from typing import Any
 
 import httpx
@@ -13,7 +14,12 @@ from opentelemetry.trace import Link
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from app.common.config import Settings, get_settings
-from app.common.models import DeadLetterEvent, IndexedDocEvent, NormalizedDocEvent
+from app.common.models import (
+    DatasetCompleteEvent,
+    DeadLetterEvent,
+    IndexedDocEvent,
+    NormalizedDocEvent,
+)
 from app.common.telemetry import (
     INGEST_DOCS_PROCESSED,
     extract_trace_context,
@@ -28,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 
 class IngestionConsumer:
-    """Consumes normalized Marvel docs, embeds via Ollama, and dual-writes Qdrant + OpenSearch."""
+    """Consume documents and activate a dataset only after its full batch indexes."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -42,6 +48,8 @@ class IngestionConsumer:
             timeout=settings.ollama_timeout_sec,
         )
         self._running = True
+        self._failed_versions: set[str] = set()
+        self._processed_counts: dict[str, int] = defaultdict(int)
 
     def stop(self) -> None:
         self._running = False
@@ -77,7 +85,6 @@ class IngestionConsumer:
             vector = self._embed_document(event.text)
             self.qdrant.upsert_document(event, vector)
             self.opensearch.index_document(event)
-            await self.cache.set_dataset_version(event.dataset_version)
 
             indexed = IndexedDocEvent(
                 doc_id=event.doc_id,
@@ -92,7 +99,29 @@ class IngestionConsumer:
                 headers=inject_trace_headers(),
             )
             self.producer.poll(0)
+            self._processed_counts[event.dataset_version] += 1
             INGEST_DOCS_PROCESSED.labels(status="success").inc()
+
+    async def _complete_dataset(self, event: DatasetCompleteEvent) -> None:
+        processed = self._processed_counts.get(event.dataset_version, 0)
+        if event.dataset_version in self._failed_versions:
+            raise RuntimeError(
+                f"Dataset {event.dataset_version} has failed document(s); "
+                "active dataset version was not changed"
+            )
+        if processed != event.doc_count:
+            raise RuntimeError(
+                f"Dataset {event.dataset_version} expected {event.doc_count} indexed "
+                f"documents but processed {processed}; active dataset version was not changed"
+            )
+
+        await self.cache.set_dataset_version(event.dataset_version)
+        self._processed_counts.pop(event.dataset_version, None)
+        logger.info(
+            "Activated dataset %s after indexing all %d documents",
+            event.dataset_version,
+            event.doc_count,
+        )
 
     def _send_to_dlq(self, raw_value: str, error: Exception, attempts: int = 3) -> None:
         dlq_event = DeadLetterEvent(
@@ -139,10 +168,19 @@ class IngestionConsumer:
                 raw_str = (msg.value() or b"").decode("utf-8", errors="replace")
                 parent_ctx = extract_trace_context(msg.headers())
                 try:
-                    event = NormalizedDocEvent.model_validate(json.loads(raw_str))
-                    await self._process_event(event, parent_ctx)
+                    payload = json.loads(raw_str)
+                    if payload.get("event_type") == "dataset_complete":
+                        completion = DatasetCompleteEvent.model_validate(payload)
+                        await self._complete_dataset(completion)
+                    else:
+                        event = NormalizedDocEvent.model_validate(payload)
+                        try:
+                            await self._process_event(event, parent_ctx)
+                        except Exception:
+                            self._failed_versions.add(event.dataset_version)
+                            raise
                 except Exception as exc:
-                    logger.exception("Failed processing message; routing to DLQ: %s", exc)
+                    logger.exception("Failed processing ingestion event; routing to DLQ: %s", exc)
                     self._send_to_dlq(raw_str, exc)
                 finally:
                     consumer.commit(message=msg, asynchronous=False)

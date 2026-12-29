@@ -32,6 +32,7 @@ from app.common.security import (
 from app.common.telemetry import (
     RAG_EMPTY_CONTEXT,
     RAG_INJECTION_SIGNALS,
+    RAG_LLM_GENERATION_DURATION,
     RAG_OLLAMA_TOKENS,
     RAG_OLLAMA_TTFT,
     RAG_REQUEST_DURATION,
@@ -249,19 +250,23 @@ class MarvelRAGService:
         cb = OllamaTelemetryCallback()
         chain = self.prompt | self.llm | StrOutputParser()
 
-        with self.tracer.start_as_current_span("rag.generate.ollama") as gen_span:
-            gen_span.set_attribute("model", self.settings.ollama_chat_model)
-            answer_text = await asyncio.wait_for(
-                chain.ainvoke(
-                    {
-                        "context": context_str,
-                        "question": sanitize_untrusted_text(req.query, MAX_QUERY_CHARS),
-                    },
-                    config={"callbacks": [cb]},
-                ),
-                timeout=self.settings.ollama_timeout_sec,
-            )
-            gen_span.set_attribute("tokens.out", cb.output_tokens)
+        generation_started = time.perf_counter()
+        try:
+            with self.tracer.start_as_current_span("rag.generate.ollama") as gen_span:
+                gen_span.set_attribute("model", self.settings.ollama_chat_model)
+                answer_text = await asyncio.wait_for(
+                    chain.ainvoke(
+                        {
+                            "context": context_str,
+                            "question": sanitize_untrusted_text(req.query, MAX_QUERY_CHARS),
+                        },
+                        config={"callbacks": [cb]},
+                    ),
+                    timeout=self.settings.ollama_timeout_sec,
+                )
+                gen_span.set_attribute("tokens.out", cb.output_tokens)
+        finally:
+            RAG_LLM_GENERATION_DURATION.observe(time.perf_counter() - generation_started)
 
         safe_answer, reason = self._guard_output(str(answer_text), citations)
         resp = QueryResponse(
@@ -315,19 +320,23 @@ class MarvelRAGService:
         chain = self.prompt | self.llm | StrOutputParser()
         chunks: list[str] = []
 
-        with self.tracer.start_as_current_span("rag.generate.ollama.stream") as gen_span:
-            gen_span.set_attribute("model", self.settings.ollama_chat_model)
-            stream = chain.astream(
-                {
-                    "context": context_str,
-                    "question": sanitize_untrusted_text(req.query, MAX_QUERY_CHARS),
-                },
-                config={"callbacks": [cb]},
-            )
-            async for chunk in stream:
-                chunks.append(chunk)
-                if sum(len(c) for c in chunks) > 16000:
-                    raise ValueError("Model stream exceeded safety limit")
+        generation_started = time.perf_counter()
+        try:
+            with self.tracer.start_as_current_span("rag.generate.ollama.stream") as gen_span:
+                gen_span.set_attribute("model", self.settings.ollama_chat_model)
+                stream = chain.astream(
+                    {
+                        "context": context_str,
+                        "question": sanitize_untrusted_text(req.query, MAX_QUERY_CHARS),
+                    },
+                    config={"callbacks": [cb]},
+                )
+                async for chunk in stream:
+                    chunks.append(chunk)
+                    if sum(len(c) for c in chunks) > 16000:
+                        raise ValueError("Model stream exceeded safety limit")
+        finally:
+            RAG_LLM_GENERATION_DURATION.observe(time.perf_counter() - generation_started)
 
         safe_answer, reason = self._guard_output("".join(chunks), citations)
         # Buffer before emitting so unsafe tokens are never streamed to a client.

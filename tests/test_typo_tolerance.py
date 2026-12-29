@@ -15,6 +15,7 @@ def test_build_typo_tolerant_query_includes_fuzzy_ngram_and_filters() -> None:
     q = build_typo_tolerant_query(
         "Captian Amreica",
         filters=QueryFilters(year=1944, is_mcu_canon=False),
+        dataset_version="v-test123",
     )
     should = q["bool"]["should"]
     assert should[0]["multi_match"]["fuzziness"] == "AUTO"
@@ -22,6 +23,7 @@ def test_build_typo_tolerant_query_includes_fuzzy_ngram_and_filters() -> None:
     assert should[1]["multi_match"]["type"] == "phrase_prefix"
     assert {"term": {"year": 1944}} in q["bool"]["filter"]
     assert {"term": {"is_mcu_canon": False}} in q["bool"]["filter"]
+    assert {"term": {"dataset_version": "v-test123"}} in q["bool"]["filter"]
 
 
 class _StubCache:
@@ -51,7 +53,13 @@ class _StubOpenSearch:
     def __init__(self) -> None:
         self.queries: list[str] = []
 
-    def search(self, query: str, filters: QueryFilters | None, top_k: int) -> list[RetrievalHit]:
+    def search(
+        self,
+        query: str,
+        filters: QueryFilters | None,
+        top_k: int,
+        dataset_version: str | None = None,
+    ) -> list[RetrievalHit]:
         self.queries.append(query)
         if query == "Captian Amreica":
             return [

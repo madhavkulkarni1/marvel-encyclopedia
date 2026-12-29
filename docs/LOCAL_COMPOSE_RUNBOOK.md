@@ -24,6 +24,8 @@ This runbook is the operator entry point for the cloud-neutral local deployment.
    ```
    The Compose-managed Ollama service is optional and uses the `local-ollama` profile. If using that profile, set `OLLAMA_BASE_URL=http://ollama:11434` for the API and ingestor and start it with `docker compose --profile local-ollama up -d`. Do not run both host and container Ollama endpoints unintentionally.
 
+6. Kafka topics are initialized automatically by the one-shot `kafka-init` service after the broker is healthy and before the API or ingestor starts. It creates `rag.csv.raw`, `rag.docs.normalized`, `rag.docs.indexed`, and `rag.dlq` if they do not already exist. It does not delete or recreate existing topics.
+
 ## Endpoints
 
 With the default loopback bind:
@@ -35,7 +37,7 @@ With the default loopback bind:
 - Kafka external listener: 127.0.0.1:29092
 - Jaeger: http://127.0.0.1:16686
 - Prometheus: http://127.0.0.1:9090
-- Grafana: http://127.0.0.1:3001
+- Grafana: http://127.0.0.1:3001 (change the host-side port in `docker-compose.yml` if 3001 is occupied)
 
 Grafana anonymous access is disabled. Sign in as `admin` using the password configured in `.env`.
 
@@ -49,6 +51,14 @@ docker compose logs --tail=200 rag-api rag-ingestor
 docker compose restart rag-api
 docker compose down
 ```
+
+Run the end-to-end smoke test from the repository root after the stack is ready:
+
+```bash
+python scripts/smoke_test.py
+```
+
+The script defaults to the Compose-published API port `http://localhost:8001`. Override it with `RAG_API_URL` only when using a different host port. The test triggers CSV ingestion and performs a live LLM query, so it is not a read-only check and may incur local compute time.
 
 Use `docker compose down` to stop and remove containers and the default network. It preserves named volumes. **Never add `-v` to routine shutdown commands**; `docker compose down -v` deletes persisted data.
 

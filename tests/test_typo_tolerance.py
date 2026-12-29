@@ -77,6 +77,32 @@ class _StubOpenSearch:
         return "Captain America"
 
 
+class _StrongQdrant(_StubQdrant):
+    def search(
+        self, vector: list[float], filters: QueryFilters | None, top_k: int
+    ) -> list[RetrievalHit]:
+        hits = super().search(vector, filters, top_k)
+        hits[0].score = 0.9
+        return hits
+
+
+class _StrongOpenSearch(_StubOpenSearch):
+    def suggest_correction(self, query: str) -> str | None:
+        raise AssertionError("Correction must not run when initial retrieval is strong")
+
+    def search(self, query: str, filters: QueryFilters | None, top_k: int) -> list[RetrievalHit]:
+        self.queries.append(query)
+        return [
+            RetrievalHit(
+                doc_id="cap-1944",
+                text="Title: Captain America (1944)",
+                metadata={"title": "Captain America", "year": 1944, "doc_type": "title_overview"},
+                score=2.0,
+                backend="opensearch",
+            )
+        ]
+
+
 @pytest.mark.asyncio
 async def test_hybrid_retriever_triggers_typo_fallback_on_weak_scores() -> None:
     os_stub = _StubOpenSearch()
@@ -92,4 +118,23 @@ async def test_hybrid_retriever_triggers_typo_fallback_on_weak_scores() -> None:
     docs, typo_corrected = await retriever.ahybrid_search("Captian Amreica")
     assert typo_corrected is True
     assert os_stub.queries == ["Captian Amreica", "Captain America"]
+    assert docs[0].metadata["doc_id"] == "cap-1944"
+
+
+
+@pytest.mark.asyncio
+async def test_hybrid_retriever_skips_typo_fallback_when_retrieval_is_strong() -> None:
+    os_stub = _StrongOpenSearch()
+    retriever = HybridMarvelRetriever(
+        settings=Settings(),
+        qdrant=_StrongQdrant(),  # type: ignore[arg-type]
+        opensearch=os_stub,  # type: ignore[arg-type]
+        cache=_StubCache(),  # type: ignore[arg-type]
+        top_k=5,
+    )
+    retriever._embed_query = AsyncMock(return_value=[0.1] * 768)  # type: ignore[method-assign]
+
+    docs, typo_corrected = await retriever.ahybrid_search("Captain America")
+    assert typo_corrected is False
+    assert os_stub.queries == ["Captain America"]
     assert docs[0].metadata["doc_id"] == "cap-1944"

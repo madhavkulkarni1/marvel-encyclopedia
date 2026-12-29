@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -218,6 +220,9 @@ def create_app(
             )
         version, count = publish_dataset(cfg)
         return IngestTriggerResponse(dataset_version=version, queued_docs=count)
+
+    static_dir = Path(__file__).resolve().parents[1] / "static"
+    app.mount("/", StaticFiles(directory=static_dir, html=True), name="frontend")
 
     return app
 

@@ -37,7 +37,7 @@ With the default loopback bind:
 - Kafka external listener: 127.0.0.1:29092
 - Jaeger: http://127.0.0.1:16686
 - Prometheus: http://127.0.0.1:9090
-- Grafana: http://127.0.0.1:3001 (change the host-side port in `docker-compose.yml` if 3001 is occupied)
+- Grafana: http://127.0.0.1:${GRAFANA_HOST_PORT:-3001} (set `GRAFANA_HOST_PORT=3002` in `.env` if 3001 is occupied)
 
 Grafana anonymous access is disabled. Sign in as `admin` using the password configured in `.env`.
 

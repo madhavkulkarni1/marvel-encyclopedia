@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+import uuid
 
 import httpx
 
@@ -59,7 +60,11 @@ def main() -> int:
         # Refresh OpenSearch so newly indexed docs are immediately searchable
         client.post(f"{OPENSEARCH_URL}/marvel_catalog_v1/_refresh").raise_for_status()
 
-        typo_query = "Who played Cyris Maldro in Captian Amreica 1944?"
+        # A per-run suffix avoids stale Redis response-cache entries without deleting data.
+        typo_query = (
+            f"Who played Cyris Maldro in Captian Amreica 1944? "
+            f"[smoke-test-{uuid.uuid4().hex}]"
+        )
         print(f"[STEP] Sending typo query: {typo_query!r}")
         r1 = client.post(f"{API_URL}/api/v1/query", json={"query": typo_query, "top_k": 5})
         r1.raise_for_status()

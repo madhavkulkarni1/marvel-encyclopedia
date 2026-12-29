@@ -141,9 +141,15 @@ See [docs/PHASE_6_RESTORE_VALIDATION.md](docs/PHASE_6_RESTORE_VALIDATION.md) for
 
 After all isolated tests, the production stack remained healthy (`docker compose ps`), `/readyz` reported all dependencies ready, and `python scripts/smoke_test.py` passed without disruption. No production volume was deleted, overwritten, extracted into, reset, or pruned; no AWS resource was provisioned; PR #5 was not merged.
 
+### Isolated API-level recovery validation (Workstream 3 exit gate — PASS)
+
+Executed 2026-12-29 16:08–16:45 IST on a dedicated network `marvel-api-recovery-net-20261229-160801` with fresh volumes `marvel-api-recovery-20261229-160801-{kafka,qdrant,opensearch,redis}` and temporary containers named `marvel-api-recovery-20261229-160801-*`. The recovery API used `marvel-rag-api:dev` with endpoints pointing only to recovered services plus the external host Ollama dependency.
+
+All 8 checks passed (see [docs/PHASE_6_RESTORE_VALIDATION.md](docs/PHASE_6_RESTORE_VALIDATION.md)): API startup and `/readyz` all-ready; existing `Fantastic Four (2005)` document retrieval from both Qdrant and OpenSearch; vector and search retrieval via application stores; grounded RAG answer `Lionel Atwill` citing recovered `Captain America (1944)` cast roster `9b187906cb32cae147a554cacccf0735` (`source=qdrant,opensearch`); isolated Redis cache hit on repeat (`8503.91 ms` -> `2.04 ms`); and 503 degraded / 200 ready dependency failure isolation. Production service names did not resolve inside the recovery API container. Host Ollama models were available as an external dependency; independent recovery of host Ollama model storage remains untested.
+
 ### Remaining validation before Phase 6 completion
 
-- Run an application-level recovery test on a separate disposable stack using restored Qdrant, OpenSearch, Redis, and Kafka volumes and verify the API can answer a known query from the restored indexes. Isolated service-level restore is demonstrated; the full Workstream 3 API-on-restored-indexes exit gate is not yet closed.
+- Add and test a host-Ollama model backup/recovery procedure for `%USERPROFILE%\.ollama\models` (or explicit re-pull of `nomic-embed-text` and `qwen3.5:4b`) so API recovery does not depend on an unbacked host installation.
 - Replace the obsolete empty `kafka_data.tar.gz` with `kafka_data_persistent.tar.gz` in documentation/operator workflows and avoid reusing the empty archive.
 - Add and test a host-Ollama model backup/recovery procedure for `%USERPROFILE%\.ollama\models` (or explicit re-pull of `nomic-embed-text` and `qwen3.5:4b`).
 - Rebuild the API and ingestor images with the Qdrant client pin and verify there is no client/server compatibility warning.

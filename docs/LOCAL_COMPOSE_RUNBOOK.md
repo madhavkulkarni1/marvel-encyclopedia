@@ -157,6 +157,47 @@ Do not restore a volume archive over a running database. Do not delete volumes a
 
 Service-level isolated restore validation was completed on 2026-12-29 using volumes named `marvel-restore-validate-20261229-155030-<service>` and temporary containers `marvel-restore-validate-<service>-20261229-155030`. Results: Kafka PASS, Qdrant PASS, OpenSearch PASS, Redis PASS, Prometheus PARTIAL (historical data verified; isolated scrape topology not reproduced), Grafana PASS, Ollama NOT APPLICABLE for Docker-volume restore / NOT TESTED for host model restore. The production stack stayed healthy throughout; `/readyz` and `python scripts/smoke_test.py` passed afterward. Full archive hashes, exact commands, and verification output are in [Phase 6 restore validation](PHASE_6_RESTORE_VALIDATION.md).
 
+### Isolated API-level recovery (Workstream 3 exit gate)
+
+A second, independent recovery run on 2026-12-29 16:08–16:45 IST proved that the RAG API operates on freshly recovered data without touching production:
+
+```powershell
+$ts = "20261229-160801"
+$net = "marvel-api-recovery-net-$ts"
+$map = @{
+  kafka      = "kafka_data_persistent.tar.gz"
+  qdrant     = "qdrant_data.tar.gz"
+  opensearch = "opensearch_data.tar.gz"
+  redis      = "redis_data.tar.gz"
+}
+docker network create $net
+foreach ($s in @("kafka","qdrant","opensearch","redis")) {
+  $v = "marvel-api-recovery-$ts-$s"
+  docker volume create $v
+  docker run --rm -v "${v}:/data" -v "$env:USERPROFILE\marvel-encyclopedia-backups:/backup:ro" `
+    alpine sh -c "cd /data && tar -xzf /backup/$($map[$s])"
+}
+# Start recovered Kafka (KRaft, cluster ID MkU3OEVBNTcwNTJENDM2Qk),
+# Qdrant v1.12.5, OpenSearch 2.18.0, Redis 7.4-alpine on $net with aliases
+# recovered-kafka, recovered-qdrant, recovered-opensearch, recovered-redis.
+# Start only the API (no ingestion worker), pointing to the recovered aliases:
+docker run -d --name "marvel-api-recovery-$ts-rag-api" `
+  --network $net --add-host host.docker.internal:host-gateway -p 127.0.0.1:18001:8000 `
+  -e QDRANT_URL="http://recovered-qdrant:6333" `
+  -e OPENSEARCH_URL="http://recovered-opensearch:9200" `
+  -e REDIS_URL="redis://recovered-redis:6379/0" `
+  -e KAFKA_BOOTSTRAP_SERVERS="recovered-kafka:9092" `
+  -e OLLAMA_BASE_URL="http://host.docker.internal:11434" `
+  -e OLLAMA_EMBED_MODEL="nomic-embed-text" `
+  -e OLLAMA_CHAT_MODEL="qwen3.5:4b" `
+  -e OTEL_EXPORTER_OTLP_ENDPOINT="" `
+  marvel-rag-api:dev
+```
+
+Result: **PASS** — `/readyz` all-ready; existing `Fantastic Four (2005)` document retrieved from both recovered stores (276 points/docs); Qdrant vector search and OpenSearch search succeeded; `POST /api/v1/query` returned the grounded `Lionel Atwill` answer with citation `9b187906cb32cae147a554cacccf0735` (`source=qdrant,opensearch`); isolated Redis cached the repeat query (`8503.91 ms` -> `2.04 ms`); stopping recovered Qdrant produced `503 degraded` and restarting it restored `200 ready`. Production service names did not resolve from the recovery API container.
+
+Limitation: host Ollama models (`nomic-embed-text`, `qwen3.5:4b`) were used as an external dependency at `host.docker.internal:11434`; independent recovery of host Ollama model storage was not tested. All temporary containers were removed; the four `marvel-api-recovery-20261229-160801-*` volumes and the network were retained as evidence.
+
 ## Troubleshooting
 
 - Render the resolved configuration first: `docker compose config`. Missing Grafana password is an intentional configuration error.

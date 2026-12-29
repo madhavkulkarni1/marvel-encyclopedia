@@ -24,9 +24,11 @@ Scope: service-level restore validation for Kafka, Qdrant, OpenSearch, Redis, Pr
 | Redis | `redis:7.4-alpine` (7.4.12) | `redis_data.tar.gz` | `marvel-restore-validate-20261229-155030-redis` | **PASS** | RDB loaded (12 keys, 1 expired at load); `PONG`; `dataset:version=v-afa1c6a12089`; 9 `emb:nomic:*` keys. |
 | Prometheus | `prom/prometheus:v2.55.1` | `prometheus_data.tar.gz` | `marvel-restore-validate-20261229-155030-prometheus` | **PARTIAL** | TSDB/WAL replayed; `/-/ready` 200; 295 metric names; historical `up{job="kafka"}` at 2026-12-28T10:00Z was `1` (7 hourly samples across 5 jobs). A live instant query after startup returned `0` because scrapes targeted production endpoints; full isolated scrape topology was not reproduced. |
 | Grafana | `grafana/grafana:11.3.1` | `grafana_data.tar.gz` | `marvel-restore-validate-20261229-155030-grafana` | **PASS** | `/api/health` database `ok`; SQLite DB contained 1 dashboard (`Marvel RAG`), 2 data sources (`prometheus`, `jaeger`), and 1 user. Temporary test admin password was generated and never recorded. |
-| Ollama | Host Ollama application (`ollama.exe`), not Compose service | `ollama_data.tar.gz` (empty) | `marvel-restore-validate-20261229-155030-ollama` (created only for inventory consistency) | **NOT APPLICABLE** (Docker-volume restore) / **NOT TESTED** (host model restore) | Archive contains only `./`; host models are under `%USERPROFILE%\.ollama\models` (~16.3 GB across 29 blobs); no model backup/restore was performed. |
+| Ollama | Host Ollama application (`ollama.exe`), not Compose service | `ollama_data.tar.gz` (empty) | none — empty archive, no volume created | **NOT APPLICABLE** (Docker-volume restore) / **NOT TESTED** (host model restore) | Archive contains only `./`; host models are under `%USERPROFILE%\.ollama\models` (~16.3 GB across 29 blobs); no model backup/restore was performed. |
 
-Overall outcome: 5 PASS, 1 PARTIAL, 0 FAIL, 0 NOT TESTED (service-level), 1 NOT APPLICABLE (Ollama Docker-volume restore). Service-level restore is validated; full application-level recovery from an isolated restored stack (API answering a live query against only restored backends) remains an untested recovery gap.
+Overall outcome: 5 PASS, 1 PARTIAL, 0 FAIL, 0 NOT TESTED (service-level), 1 NOT APPLICABLE (Ollama Docker-volume restore). Service-level restore is validated; see [Workstream 3 — Isolated API-level recovery validation](#workstream-3--isolated-api-level-recovery-validation-2026-12-29) for the subsequent application-level proof.
+
+> Correction to the initial 15:30 run inventory: no isolated volume `marvel-restore-validate-20261229-155030-ollama` was ever created (the empty Ollama archive was not extracted). Six service volumes from that run exist and were preserved.
 
 ## Preflight inventory and integrity
 
@@ -131,15 +133,103 @@ Temporary containers were named `marvel-restore-validate-<service>-20261229-1550
 - `python scripts/smoke_test.py` passed: `/readyz`, ingestion trigger (`dataset_version=v-afa1c6a12089`, `queued_docs=276`), Qdrant 276 points, OpenSearch 276 docs, Lionel Atwill answer, cache miss then cache hit, Prometheus metrics, and 5 Jaeger traces. `typo_corrected=false` remains an unresolved product-level behavior.
 - No temporary restore containers remained; all isolated volumes were retained.
 
-## Recovery gaps and recommended next steps
+## Workstream 3 — Isolated API-level recovery validation (2026-12-29)
 
-1. Perform an application-level recovery test on a separate disposable Compose project using restored Qdrant, OpenSearch, Redis, and Kafka volumes, then run an API query. This is the Workstream 3 exit gate and is not yet demonstrated.
-2. Replace the empty `kafka_data.tar.gz` with `kafka_data_persistent.tar.gz` in operator procedures; remove or clearly mark the obsolete archive so it is never used for restore.
-3. Document and test a host-Ollama model backup/recovery procedure covering `%USERPROFILE%\.ollama\models` (or explicit `ollama pull nomic-embed-text` and `ollama pull qwen3.5:4b` plus readiness verification).
-4. For Prometheus full-fidelity restore, run the restored TSDB with a matching isolated scrape topology or document that historical queries are verified separately from live scraping.
-5. Refresh backups on a schedule with consistent quiescing, and store at least one copy off-disk; local archives on the same disk do not protect against disk loss.
-6. Confirm the Grafana admin credential rotation and keep temporary test credentials out of documentation and Git.
+Validation window: 2026-12-29 16:08–16:45 IST (2026-12-29T10:38–11:15Z).
+Overall API-level recovery status: **PASS** (all 8 planned tests PASS), with the explicit Ollama host-model limitation documented below.
 
-## Observed recovery-time estimate
+### Recovery architecture and dependency map
 
-Based on the observed isolated tests (excluding host/model download time): archive extraction ~1–3 s per service, container startup ~5–10 s for Qdrant/Redis/Prometheus/Grafana, ~20 s for Kafka, and ~30 s for OpenSearch; full seven-service isolated service-level restore can be executed in roughly 5–10 minutes including verification queries. A full application-level recovery with host-Ollama model restoration or re-pull would add model download time (~16 GB for all local models; ~3.6 GB for the two required models if absent).
+Derived from `docker-compose.yml`, `app/common/config.py`, `app/api/main.py`, `app/rag/{chain,hybrid_retriever,qdrant_store,opensearch_store,cache}.py`, and `app/ingest/producer.py`:
+
+| Dependency | Discovered via | Used at query time? | Recovery target |
+| --- | --- | --- | --- |
+| Qdrant | `QDRANT_URL` -> `Settings.qdrant_url` -> `QdrantStore` (`qdrant_client.QdrantClient`) | Yes — dense vector retrieval from `marvel_catalog_v1` (768-dim, 276 points) | `http://recovered-qdrant:6333` |
+| OpenSearch | `OPENSEARCH_URL` -> `Settings.opensearch_url` -> `OpenSearchStore` (`opensearchpy.OpenSearch`) | Yes — fuzzy/n-gram search on `marvel_catalog_v1` (276 docs) | `http://recovered-opensearch:9200` |
+| Redis | `REDIS_URL` -> `Settings.redis_url` -> `RedisCache` (`redis.asyncio.Redis.from_url`) | Yes — response cache, embedding cache, rate limit; `dataset:version` | `redis://recovered-redis:6379/0` |
+| Kafka | `KAFKA_BOOTSTRAP_SERVERS` -> `Settings.kafka_bootstrap_servers` -> `publish_dataset` | No for queries; only `/api/v1/ingest/trigger` and ingestor | `recovered-kafka:9092` |
+| Ollama embed | `OLLAMA_BASE_URL` + `OLLAMA_EMBED_MODEL` (`nomic-embed-text`) via `/api/embeddings` in `HybridMarvelRetriever._embed_query` | Yes — query embedding | `http://host.docker.internal:11434` (external host dependency) |
+| Ollama chat | `OLLAMA_BASE_URL` + `OLLAMA_CHAT_MODEL` (`qwen3.5:4b`) via `ChatOllama` in `MarvelRAGService` | Yes — grounded answer generation | `http://host.docker.internal:11434` (external host dependency) |
+| OTLP / Jaeger | `OTEL_EXPORTER_OTLP_ENDPOINT` | Optional telemetry only | left empty in recovery (no production telemetry target) |
+
+API startup does **not** require the ingestion worker (`app.ingest.consumer`), and Kafka is not contacted during `/readyz` or `/api/v1/query`. The recovery environment nevertheless restored Kafka to prove topic/metadata availability for ingestion-dependent recovery.
+
+### Fresh isolated recovery resources
+
+- Network: `marvel-api-recovery-net-20261229-160801` (dedicated bridge, no route to `marvel-encyclopedia_default`; 0 containers after cleanup).
+- Fresh volumes (none of the earlier `marvel-restore-validate-*` volumes were used):
+  - `marvel-api-recovery-20261229-160801-kafka`
+  - `marvel-api-recovery-20261229-160801-qdrant`
+  - `marvel-api-recovery-20261229-160801-opensearch`
+  - `marvel-api-recovery-20261229-160801-redis`
+- Temporary containers (all removed after testing):
+  - `marvel-api-recovery-20261229-160801-kafka` (`apache/kafka:3.9.0`, alias `recovered-kafka`, no published port)
+  - `marvel-api-recovery-20261229-160801-qdrant` (`qdrant/qdrant:v1.12.5`, alias `recovered-qdrant`, no published port)
+  - `marvel-api-recovery-20261229-160801-opensearch` (`opensearchproject/opensearch:2.18.0`, alias `recovered-opensearch`, loopback-only `127.0.0.1:19200:9200` for host read-only checks)
+  - `marvel-api-recovery-20261229-160801-redis` (`redis:7.4-alpine` / 7.4.12, alias `recovered-redis`, no published port)
+  - `marvel-api-recovery-20261229-160801-rag-api` (`marvel-rag-api:dev`, built from `app/Dockerfile` target `api`, alias `recovered-rag-api`, loopback-only `127.0.0.1:18001:8000`, `--add-host host.docker.internal:host-gateway`)
+
+Fresh archive integrity / SHA-256 (verified with `tar -tzf` immediately before extraction):
+
+| Archive | Bytes | Entries | SHA-256 |
+| --- | ---: | ---: | --- |
+| `kafka_data_persistent.tar.gz` | 1,961,580 | 345 | `e23dcc18d5a314ed1c9821b1c5659d874f95aaf84b20a987c0053eb197ee378a` |
+| `qdrant_data.tar.gz` | 10,900,928 | 403 | `57d35aad0a3f3d7ccf360fa80a56cd096ac9c91db471ee4f426fff40e61ebcc9` |
+| `opensearch_data.tar.gz` | 455,136 | 122 | `12cbbffa679ba9e4796d15d58510403cacaa94c7d40189da27b28c77366dfe8e` |
+| `redis_data.tar.gz` | 82,135 | 2 | `0e08448cc03496b049c4c771d00ca608dcc3c48e89e7928d2a0fb3c7b1432c8e` |
+
+Recovery API environment (secrets redacted; no `.env` or credentials used):
+
+| Variable | Recovery value |
+| --- | --- |
+| `QDRANT_URL` | `http://recovered-qdrant:6333` |
+| `OPENSEARCH_URL` | `http://recovered-opensearch:9200` |
+| `REDIS_URL` | `redis://recovered-redis:6379/0` |
+| `KAFKA_BOOTSTRAP_SERVERS` | `recovered-kafka:9092` |
+| `OLLAMA_BASE_URL` | `http://host.docker.internal:11434` |
+| `OLLAMA_EMBED_MODEL` | `nomic-embed-text` |
+| `OLLAMA_CHAT_MODEL` | `qwen3.5:4b` |
+| `OTEL_SERVICE_NAME` | `marvel-rag-api-recovery` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | empty (no production telemetry) |
+
+### Recovered dependency verification (before API start)
+
+- **Kafka:** `meta.properties` preserved `cluster.id=MkU3OEVBNTcwNTJENDM2Qk`, `directory.id=4nIrGSJyjzIgIZvOZAu8oQ`, `node.id=1`; KRaft broker started and listed `__consumer_offsets`, `rag.csv.raw`, `rag.dlq`, `rag.docs.indexed`, `rag.docs.normalized`.
+- **Qdrant:** `/healthz` passed; `marvel_catalog_v1` had 276 points and 8 segments; read-only scroll of `00acd52f-5029-1e30-e324-a448c3115787` (`doc_id=00acd52f50291e30e324a448c3115787`) returned `Fantastic Four` (2005) cast roster payload.
+- **OpenSearch:** cluster `green`, 4/4 active shards; `marvel_catalog_v1` had 276 docs (690.2 kb); read-only search by `doc_id` returned the same `Fantastic Four` document with `dataset_version=v-afa1c6a12089`.
+- **Redis:** `PING` -> `PONG`; `dataset:version=v-afa1c6a12089`; 9 `emb:nomic:*` keys; RDB-only persistence (`--appendonly no --dir /data --dbfilename dump.rdb`).
+
+### API-level test results
+
+| # | Test | Timestamp (IST) | Container / image | Endpoint / command | Expected | Actual (sanitized) | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | API startup | 16:10 | `marvel-api-recovery-20261229-160801-rag-api` / `marvel-rag-api:dev` | `docker ps`; `docker logs` | Uvicorn healthy, no fatal dependency errors | `Up ... (healthy)`; `Started server process [1]`, `Application startup complete`, `GET /healthz -> 200 OK` | **PASS** |
+| 2 | Readiness | 16:11 | same | `GET http://127.0.0.1:18001/readyz` | 200, all deps ready | `200 {"status":"ready","dependencies":{"redis":true,"qdrant":true,"opensearch":true,"ollama":true}}` | **PASS** |
+| 3 | Existing document retrieval | 16:14 | same (using app `QdrantStore`/`OpenSearchStore` classes) | read-only `client.retrieve` and `client.get` by known IDs inside recovery API | Same recovered doc in both stores | Qdrant `doc_id=00acd52f50291e30e324a448c3115787`, `title=Fantastic Four`, `year=2005`, `doc_type=cast_roster`; OpenSearch same `_id`/`doc_id` and `dataset_version=v-afa1c6a12089` | **PASS** |
+| 4 | Vector retrieval | 16:14 | same | `QdrantStore.search` with fresh `nomic-embed-text` vector for `Fantastic Four 2005 cast roster` | Recovered Qdrant vectors usable | top hit `00acd52f50291e30e324a448c3115787` (`Fantastic Four`, score `0.7992`, backend `qdrant`), followed by 2 more Fantastic Four docs | **PASS** |
+| 5 | Search retrieval | 16:14 | same | `OpenSearchStore.search("Captain America 1944 Lionel Atwill")` | Recovered index usable | top hits `Captain America` (1944, `title_overview` and `cast_roster`), score `41.1823`, backend `opensearch`; cast roster contains `Lionel Atwill as Cyrus Maldor` | **PASS** |
+| 6 | End-to-end grounded RAG query | 16:32 | same | `POST /api/v1/query` `{"query":"Who played Cyrus Maldor in Captain America (1944)? [recovery-c52823c8dd1f]","top_k":5}` | 200; citations from recovered stores; Ollama answer grounded in retrieved Lionel Atwill record | `200`; answer `In *Captain America* (1944), the character Cyrus Maldor was played by Lionel Atwill [1].`; `cache_hit=false`, `latency_ms=8503.91`; first citation `doc_id=9b187906cb32cae147a554cacccf0735`, `Captain America (1944)`, `cast_roster`, `source=qdrant,opensearch` | **PASS** |
+| 7 | Cache behavior | 16:34 | same + `marvel-api-recovery-20261229-160801-redis` | repeat identical `POST /api/v1/query` | response cache hit from isolated Redis | `cache_hit=true`, `latency_ms=2.04`, identical answer and first citation `9b187906cb32cae147a554cacccf0735`; 1 `resp:*` key present in recovered Redis | **PASS** |
+| 8 | Dependency failure isolation | 16:44 | same + `marvel-api-recovery-20261229-160801-qdrant` | `docker stop` recovered Qdrant -> `GET /readyz` -> `docker start` -> `GET /readyz` | degraded while dependency down; ready after restore | `503 {"status":"degraded","dependencies":{"redis":true,"qdrant":false,"opensearch":true,"ollama":true}}`; after restart `200 {"status":"ready",...}` | **PASS** |
+
+### Isolation and Ollama limitation evidence
+
+- `docker exec <recovery-api> sh -c 'for h in qdrant opensearch redis kafka rag-api; do getent hosts ...; done'` returned `NO_RESOLUTION` for all production Compose service names; recovery network contained only the 5 recovery containers (`marvel-api-recovery-net-20261229-160801`).
+- Host Ollama was verified from the isolated network via `marvel-rag-api:dev` with `--add-host host.docker.internal:host-gateway`: `/api/tags` returned `nomic-embed-text:latest` and `qwen3.5:4b` (plus 3 other local models). No models were pulled or modified.
+- This validates API recovery **with host Ollama available as an external model dependency**. It does **not** demonstrate independent recovery of Ollama model storage; no host model backup or restore was performed.
+
+### Failed / partial tests and harness notes
+
+- No API-level test failed. The read-only helper script used for tests 3–5 raised a `RuntimeError: Event loop is closed` during its final `RedisCache.close()` because it called `asyncio.run()` twice; this occurred after all assertions and printed evidence, and is a harness artifact, not an API error.
+
+### Remaining risks
+
+1. Host Ollama model storage (`%USERPROFILE%\.ollama\models`, ~16.3 GB) is still not backed up or independently restored; a host failure requires re-pulling `nomic-embed-text` and `qwen3.5:4b`.
+2. Prometheus isolated scrape parity remains PARTIAL (historical data verified, live isolated scraping not reproduced).
+3. Obsolete empty `kafka_data.tar.gz` remains in the backup directory; use `kafka_data_persistent.tar.gz`.
+4. Backups remain on the same disk as production volumes; off-disk copies and scheduled consistent snapshots are still needed.
+5. Grafana admin credential rotation and the `typo_corrected=false` product behavior remain open from earlier validation.
+
+### Observed recovery time (API-level run)
+
+Archive verification/extraction for 4 services: ~10 s total; dependency startup and verification: ~45 s (Kafka ~20 s, OpenSearch ~30 s, Qdrant/Redis ~5 s); API startup: ~6 s; readiness and read-only checks: ~10 s; grounded RAG query (including host Ollama embedding + generation): `8503.91 ms`; cached repeat: `2.04 ms`. Total hands-on API-level recovery to first grounded answer: **~2 minutes** once host Ollama is available, excluding any model re-pull (~3.6 GB for the two required models).

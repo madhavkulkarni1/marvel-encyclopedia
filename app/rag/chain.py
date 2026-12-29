@@ -271,7 +271,7 @@ class MarvelRAGService:
                         {
                             "context": context_str,
                             "question": _generation_question(
-                                req.query, self.retriever.last_corrected_query
+                                req.query, getattr(self.retriever, "last_corrected_query", None)
                             ),
                         },
                         config={"callbacks": [cb]},
@@ -342,7 +342,7 @@ class MarvelRAGService:
                     {
                         "context": context_str,
                         "question": _generation_question(
-                            req.query, self.retriever.last_corrected_query
+                            req.query, getattr(self.retriever, "last_corrected_query", None)
                         ),
                     },
                     config={"callbacks": [cb]},

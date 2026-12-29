@@ -164,7 +164,7 @@ These results do not demonstrate full host-loss recovery: host Ollama model stor
 - Add and test a host-Ollama model backup/recovery procedure for `%USERPROFILE%\.ollama\models` (or explicit re-pull of `nomic-embed-text` and `qwen3.5:4b`) so API recovery does not depend on an unbacked host installation.
 - The obsolete empty `kafka_data.tar.gz` (93 bytes) remains in the backup directory and must not be used; documentation and operator workflows reference `kafka_data_persistent.tar.gz`.
 - **GitHub secret scanning — VERIFIED BY OPERATOR (2026-12-29).** Secret Protection and push protection are enabled; the operator reports no secrets found on the alerts page. The alert list was not independently retrieved through the connected API.
-- Verify Ollama image/model compatibility; the optional `ollama` Compose profile was not started, and local validation uses host Ollama.
+
 - The explicit typo-correction path remains unproven because `typo_corrected=false` was observed.
 - **Grafana admin password rotation — OPERATOR-CONFIRMED (2026-12-29).** The operator confirmed that the password exposed during earlier troubleshooting has been rotated. The replacement remains local and is not recorded in this repository. This is operator attestation; no credential was inspected.
 - Off-disk backup copies and scheduled consistent snapshots remain open.

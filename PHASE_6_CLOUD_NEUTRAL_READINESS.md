@@ -166,7 +166,7 @@ These results do not demonstrate full host-loss recovery: Prometheus isolated li
 - Verify secret scanning through an authenticated GitHub check or enable secret scanning for the repository; the unauthenticated API check returned HTTP 401.
 - Verify Ollama image/model compatibility; the optional `ollama` Compose profile was not started, and local validation uses host Ollama.
 - The explicit typo-correction path remains unproven because `typo_corrected=false` was observed.
-- Confirm with the operator that the Grafana admin password was rotated after the earlier exposure; rotation is not confirmed. Never commit the replacement.
+- **Grafana admin password rotation — OPERATOR-CONFIRMED (2026-12-29).** The operator confirmed that the password exposed during earlier troubleshooting has been rotated. The replacement remains local and is not recorded in this repository. This is operator attestation; no credential was inspected.
 - Off-disk backup copies and scheduled consistent snapshots remain open.
 - Confirm minimum host resource guidance and whether service profiles are needed for a constrained local machine.
 - Set `GRAFANA_HOST_PORT=3002` in the local `.env` when port `3001` is occupied; the Compose file supports this override.

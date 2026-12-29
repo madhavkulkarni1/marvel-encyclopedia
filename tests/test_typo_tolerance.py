@@ -117,6 +117,7 @@ async def test_hybrid_retriever_triggers_typo_fallback_on_weak_scores() -> None:
 
     docs, typo_corrected = await retriever.ahybrid_search("Captian Amreica")
     assert typo_corrected is True
+    assert retriever.last_corrected_query == "Captain America"
     assert os_stub.queries == ["Captian Amreica", "Captain America"]
     assert docs[0].metadata["doc_id"] == "cap-1944"
 
@@ -136,6 +137,7 @@ async def test_hybrid_retriever_skips_typo_fallback_when_retrieval_is_strong() -
 
     docs, typo_corrected = await retriever.ahybrid_search("Captain America")
     assert typo_corrected is False
+    assert retriever.last_corrected_query is None
     assert os_stub.queries == ["Captain America"]
     assert docs[0].metadata["doc_id"] == "cap-1944"
 
@@ -168,3 +170,20 @@ def test_phrase_suggester_allows_first_character_correction() -> None:
     assert direct_generator == [
         {"field": "document", "suggest_mode": "always", "prefix_length": 0}
     ]
+
+
+
+def test_generation_question_explains_applied_typo_correction() -> None:
+    from app.rag.chain import _generation_question
+
+    question = _generation_question("Zoki", "Loki")
+
+    assert '"Zoki"' in question
+    assert '"Loki"' in question
+    assert "Answer about the corrected term" in question
+
+
+def test_generation_question_preserves_original_when_not_corrected() -> None:
+    from app.rag.chain import _generation_question
+
+    assert _generation_question("Who is Loki?", None) == "Who is Loki?"

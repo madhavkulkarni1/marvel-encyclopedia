@@ -128,4 +128,4 @@ The operator ran the local stack and reported:
 - Verify restart persistence and perform an actual backup/restore test in a separate, explicitly selected test target. Do not reset or delete the operator's existing volumes.
 - Rotate the Grafana password that was previously exposed during troubleshooting; never commit the replacement.
 - Verify Ollama image/model compatibility, CI results, secret scanning, and the final Compose configuration.
-- Reconcile the local Grafana port override (`3002`) with the default runbook port (`3001`) when applying the branch locally.
+- Set `GRAFANA_HOST_PORT=3002` in the local `.env` when port `3001` is occupied; the Compose file now supports this override.

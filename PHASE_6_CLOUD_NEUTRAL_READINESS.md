@@ -103,3 +103,16 @@ A continuously available public deployment requires a separate hosting and budge
 ## Completion criteria
 
 Phase 6 is complete when the local Compose stack is safe by default, reproducible from documented steps, recoverable from tested backups, observable, and validated without cloud credentials or infrastructure.
+
+
+## Implementation progress
+
+Initial hardening has been committed on the Phase 6 branch:
+
+- All published Compose ports now bind to `127.0.0.1` by default, configurable through `HOST_BIND_IP`.
+- Grafana anonymous access is disabled and Compose requires `GRAFANA_ADMIN_PASSWORD`.
+- The Ollama image is pinned to an explicit version tag rather than `latest`.
+- `.env.example` documents the local bind address, required Grafana password, and Ollama image setting.
+- `docs/LOCAL_COMPOSE_RUNBOOK.md` documents startup, endpoints, routine operation, volume backup, and restore.
+
+**Validation status:** these changes have not yet been executed against a Docker daemon. Compose interpolation, image availability, service startup, and backup/restore must be verified on the local Windows/Docker environment before the Phase 6 exit gate can be marked complete.
